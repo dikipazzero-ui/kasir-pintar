@@ -68,9 +68,15 @@ jobs:
             elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
               printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
-            else
-              echo "Warning: app/google-services.json not found in repo or GitHub Secrets."
             fi
+          fi
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::app/google-services.json tidak ditemukan! Tambahkan Repository Secret bernama GOOGLE_SERVICES_JSON di GitHub (Settings -> Secrets and variables -> Actions -> Repository secrets)."
+            exit 1
+          fi
+          if ! python3 -c "import json,sys; d=json.load(open('app/google-services.json')); pkgs=[c.get('client_info',{}).get('android_client_info',{}).get('package_name') for c in d.get('client',[])]; assert 'com.aistudio.kasirpintar.qvnrtx' in pkgs, f'Package not found in {pkgs}'" ; then
+            echo "::error::Isi GOOGLE_SERVICES_JSON bukan JSON valid atau tidak cocok dengan package com.aistudio.kasirpintar.qvnrtx."
+            exit 1
           fi
           ls -la debug.keystore app/google-services.json .env.example || true
 
@@ -89,7 +95,11 @@ jobs:
             grep -E "^(e: |FAILURE:|What went wrong:|Execution failed|> .*|Caused by:|.*OutOfMemory.*|.*license.*|.*google-services.*)" gradle-build.log | tail -n 35 || tail -n 40 gradle-build.log
             exit 1
           fi
-
+          VALUES_XML="app/build/generated/res/processDebugGoogleServices/values/values.xml"
+          if [ ! -f "$VALUES_XML" ] || ! grep -q "google_app_id" "$VALUES_XML" || ! grep -q "default_web_client_id" "$VALUES_XML"; then
+            echo "::error::Resource Firebase (google_app_id / default_web_client_id) gagal dibuat dari google-services.json!"
+            exit 1
+          fi
 
       - name: Prepare APK filename
         run: cp app/build/outputs/apk/debug/app-debug.apk kasir-pintar.apk
@@ -104,7 +114,6 @@ jobs:
       - name: Publish APK to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
         run: |
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest kasir-pintar.apk --clobber

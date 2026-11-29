@@ -116,7 +116,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppContent() {
     val context = LocalContext.current
-    val isFirebaseInitialized = remember(context) { FirebaseApp.getApps(context).isNotEmpty() }
+    val isFirebaseInitialized = remember(context) {
+        FirebaseApp.getApps(context).isNotEmpty() ||
+            runCatching { FirebaseApp.initializeApp(context) != null }.getOrDefault(false)
+    }
 
     if (!isFirebaseInitialized) {
         Surface(
