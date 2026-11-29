@@ -21,19 +21,32 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Accept Android SDK licenses
+      - name: Prepare Android SDK & licenses
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          mkdir -p "$SDK_DIR/licenses"
-          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK_DIR/licenses/android-sdk-license"
-          printf "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license"
-          printf "\nd975f751698a77b662f1254ddbeed3901e976f5a" > "$SDK_DIR/licenses/intel-android-extra-license"
-          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name "sdkmanager" 2>/dev/null | head -n 1 || true)
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          if [ ! -w "$SDK_DIR" ] && command -v sudo >/dev/null 2>&1; then
+            sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" || true
           fi
+          mkdir -p "$SDK_DIR/licenses"
+          touch "$SDK_DIR/licenses/android-sdk-license" "$SDK_DIR/licenses/android-sdk-preview-license" "$SDK_DIR/licenses/intel-android-extra-license"
+          for hash in \
+            "24333f8a63b6825ea9c5514f83c2829b004d1fee" \
+            "d56f5187479451eabf01fb78af6dfcb131a6481e" \
+            "8933bad161af4178b1185d1a37fbf41ea5269c55"; do
+            grep -qxF "$hash" "$SDK_DIR/licenses/android-sdk-license" || echo "$hash" >> "$SDK_DIR/licenses/android-sdk-license"
+          done
+          grep -qxF "84831b9409646a918e30573bab4c9c91346d8abd" "$SDK_DIR/licenses/android-sdk-preview-license" || echo "84831b9409646a918e30573bab4c9c91346d8abd" >> "$SDK_DIR/licenses/android-sdk-preview-license"
+          grep -qxF "d975f751698a77b662f1254ddbeed3901e976f5a" "$SDK_DIR/licenses/intel-android-extra-license" || echo "d975f751698a77b662f1254ddbeed3901e976f5a" >> "$SDK_DIR/licenses/intel-android-extra-license"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name "sdkmanager" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            if [ ! -d "$SDK_DIR/platforms/android-36.1" ] || [ ! -d "$SDK_DIR/build-tools/36.0.0" ]; then
+              printf 'y\ny\ny\ny\ny\n' | "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" "build-tools;36.0.0" || true
+            fi
+          fi
+          echo "Installed platforms:" && ls -1 "$SDK_DIR/platforms" 2>/dev/null || true
+          echo "Installed build-tools:" && ls -1 "$SDK_DIR/build-tools" 2>/dev/null || true
 
       - name: Prepare debug keystore
         run: |
@@ -45,6 +58,7 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          ls -la debug.keystore app/google-services.json .env.example || true
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
@@ -52,7 +66,16 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          if ! gradle :app:assembleDebug --no-daemon --console=plain --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --max-workers=2 --no-configuration-cache 2>&1 | tee gradle-build.log; then
+            echo "=== RINGKASAN ERROR ==="
+            grep -E "^(e: |FAILURE:|What went wrong:|Execution failed|> .*|Caused by:|.*OutOfMemory.*|.*license.*|.*google-services.*)" gradle-build.log | tail -n 35 || tail -n 40 gradle-build.log
+            exit 1
+          fi
+
 
       - name: Prepare APK filename
         run: cp app/build/outputs/apk/debug/app-debug.apk kasir-pintar.apk
