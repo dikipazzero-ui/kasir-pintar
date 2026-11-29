@@ -1,0 +1,160 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserStoreProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.seededDefaults is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidCategory(category) {
+      return category in ['Makanan', 'Minuman', 'Sembako', 'Perawatan', 'Lainnya'];
+    }
+
+    function isValidProduct(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.barcode is string &&
+             data.barcode.size() >= 1 &&
+             data.barcode.size() <= 64 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.price is int &&
+             data.price >= 0 &&
+             data.price <= 1000000000 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 40 &&
+             isValidCategory(data.category) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.receiptCode is string &&
+             data.receiptCode.size() >= 1 &&
+             data.receiptCode.size() <= 40 &&
+             data.dateFormatted is string &&
+             data.dateFormatted.size() >= 1 &&
+             data.dateFormatted.size() <= 64 &&
+             data.dayKey is string &&
+             data.dayKey.size() == 10 &&
+             data.items is list &&
+             data.items.size() >= 1 &&
+             data.items.size() <= 200 &&
+             data.items[0] is map &&
+             data.subtotal is int &&
+             data.subtotal >= 0 &&
+             data.subtotal <= 1000000000 &&
+             data.discount is int &&
+             data.discount >= 0 &&
+             data.discount <= data.subtotal &&
+             data.total is int &&
+             data.total >= 0 &&
+             data.total == data.subtotal - data.discount &&
+             data.cash is int &&
+             data.cash >= data.total &&
+             data.cash <= 1000000000 &&
+             data.change is int &&
+             data.change >= 0 &&
+             data.change == data.cash - data.total &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'seededDefaults', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'seededDefaults', 'createdAt', 'updatedAt']) &&
+                       isValidUserStoreProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserStoreProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['seededDefaults', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /products/{productId} {
+        allow get: if isOwner(userId) && isValidId(productId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(productId) &&
+                         incoming().keys().hasAll(['userId', 'barcode', 'name', 'price', 'category', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'barcode', 'name', 'price', 'category', 'createdAt', 'updatedAt']) &&
+                         isValidProduct(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(productId) &&
+                         isValidProduct(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['barcode', 'name', 'price', 'category', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(productId);
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(transactionId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'receiptCode', 'dateFormatted', 'dayKey',
+                           'items', 'subtotal', 'discount', 'total', 'cash', 'change', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'receiptCode', 'dateFormatted', 'dayKey',
+                           'items', 'subtotal', 'discount', 'total', 'cash', 'change', 'createdAt'
+                         ]) &&
+                         isValidTransaction(incoming(), userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+    }
+  }
+}

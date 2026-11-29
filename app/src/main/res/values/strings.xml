@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Kasir Pintar</string>
+    <string name="app_subtitle">POS &amp; Barcode Scanner</string>
+    <string name="nav_kasir">Kasir</string>
+    <string name="nav_produk">Produk</string>
+    <string name="nav_riwayat">Riwayat</string>
+    <string name="sign_in_with_google">Masuk dengan Google</string>
+    <string name="store_name">TOKO KASIR PINTAR</string>
+    <string name="store_address">Jl. Merdeka No. 123, Indonesia</string>
+</resources>

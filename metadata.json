@@ -1,0 +1,6 @@
+{
+  "name": "Kasir Pintar",
+  "description": "POS & Barcode Scanner app for retail stores with live camera scanning, product inventory, cash checkout, and receipt printing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
