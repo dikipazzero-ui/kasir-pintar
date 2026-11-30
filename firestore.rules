@@ -52,10 +52,41 @@ service cloud.firestore {
              data.price is int &&
              data.price >= 0 &&
              data.price <= 1000000000 &&
+             (!('stock' in data) || (data.stock is int && data.stock >= 0 && data.stock <= 1000000)) &&
              data.category is string &&
              data.category.size() >= 1 &&
              data.category.size() <= 40 &&
              isValidCategory(data.category) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidPaymentMethod(method) {
+      return method in ['TUNAI', 'DANA', 'SEABANK', 'GOPAY', 'SHOPEEPAY'];
+    }
+
+    function isValidWatermarkStyle(style) {
+      return style in ['BANK_MUTATION', 'STAMP_LUNAS', 'BANK_AND_STAMP', 'NONE'];
+    }
+
+    function isValidStoreSettings(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.storeName is string &&
+             data.storeName.size() >= 1 &&
+             data.storeName.size() <= 80 &&
+             data.storeAddress is string &&
+             data.storeAddress.size() <= 160 &&
+             data.storeWhatsapp is string &&
+             data.storeWhatsapp.size() <= 32 &&
+             data.watermarkStyle is string &&
+             isValidWatermarkStyle(data.watermarkStyle) &&
+             data.watermarkBankLabel is string &&
+             data.watermarkBankLabel.size() <= 60 &&
+             data.paymentChannels is list &&
+             data.paymentChannels.size() <= 10 &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -92,6 +123,13 @@ service cloud.firestore {
              data.change is int &&
              data.change >= 0 &&
              data.change == data.cash - data.total &&
+             data.paymentMethod is string &&
+             isValidPaymentMethod(data.paymentMethod) &&
+             data.paymentChannelLabel is string &&
+             data.paymentChannelLabel.size() >= 1 &&
+             data.paymentChannelLabel.size() <= 40 &&
+             data.paymentAccountInfo is string &&
+             data.paymentAccountInfo.size() <= 120 &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time;
     }
@@ -115,14 +153,46 @@ service cloud.firestore {
 
       allow delete: if false;
 
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && settingId == 'store';
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         settingId == 'store' &&
+                         incoming().keys().hasAll([
+                           'userId', 'storeName', 'storeAddress', 'storeWhatsapp',
+                           'watermarkStyle', 'watermarkBankLabel', 'paymentChannels',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'storeName', 'storeAddress', 'storeWhatsapp',
+                           'watermarkStyle', 'watermarkBankLabel', 'paymentChannels',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidStoreSettings(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         settingId == 'store' &&
+                         isValidStoreSettings(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'storeName', 'storeAddress', 'storeWhatsapp',
+                           'watermarkStyle', 'watermarkBankLabel', 'paymentChannels',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if false;
+      }
+
       match /products/{productId} {
         allow get: if isOwner(userId) && isValidId(productId);
         allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(productId) &&
-                         incoming().keys().hasAll(['userId', 'barcode', 'name', 'price', 'category', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'barcode', 'name', 'price', 'category', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasAll(['userId', 'barcode', 'name', 'price', 'stock', 'category', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'barcode', 'name', 'price', 'stock', 'category', 'createdAt', 'updatedAt']) &&
                          isValidProduct(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -130,7 +200,7 @@ service cloud.firestore {
                          isValidProduct(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['barcode', 'name', 'price', 'category', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['barcode', 'name', 'price', 'stock', 'category', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(productId);
       }
@@ -143,11 +213,15 @@ service cloud.firestore {
                          isValidId(transactionId) &&
                          incoming().keys().hasAll([
                            'userId', 'receiptCode', 'dateFormatted', 'dayKey',
-                           'items', 'subtotal', 'discount', 'total', 'cash', 'change', 'createdAt'
+                           'items', 'subtotal', 'discount', 'total', 'cash', 'change',
+                           'paymentMethod', 'paymentChannelLabel', 'paymentAccountInfo',
+                           'createdAt'
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'receiptCode', 'dateFormatted', 'dayKey',
-                           'items', 'subtotal', 'discount', 'total', 'cash', 'change', 'createdAt'
+                           'items', 'subtotal', 'discount', 'total', 'cash', 'change',
+                           'paymentMethod', 'paymentChannelLabel', 'paymentAccountInfo',
+                           'createdAt'
                          ]) &&
                          isValidTransaction(incoming(), userId);
 

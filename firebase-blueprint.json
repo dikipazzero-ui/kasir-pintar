@@ -26,9 +26,99 @@
       },
       "required": ["userId", "seededDefaults", "createdAt", "updatedAt"]
     },
+    "PaymentChannelConfig": {
+      "title": "PaymentChannelConfig",
+      "description": "Merchant QR payment configuration for DANA, SeaBank, GoPay, or ShopeePay.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["DANA", "SEABANK", "GOPAY", "SHOPEEPAY"],
+          "description": "Payment channel identifier."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this payment channel is active in checkout."
+        },
+        "accountName": {
+          "type": "string",
+          "description": "Account holder or merchant display name."
+        },
+        "accountNumber": {
+          "type": "string",
+          "description": "Account number or registered phone number."
+        },
+        "qrPayload": {
+          "type": "string",
+          "description": "Raw QRIS or payment QR string decoded from camera or gallery photo."
+        },
+        "qrImageBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG base64 fallback if QR payload could not be decoded."
+        }
+      },
+      "required": ["method", "enabled", "accountName", "accountNumber", "qrPayload", "qrImageBase64"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Synced store identity, WhatsApp contact, bank-mutation receipt watermark style, and e-wallet QR channels.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner."
+        },
+        "storeName": {
+          "type": "string",
+          "description": "Display name of the warung/store on app header and receipts."
+        },
+        "storeAddress": {
+          "type": "string",
+          "description": "Street address (Jl.) displayed on receipts."
+        },
+        "storeWhatsapp": {
+          "type": "string",
+          "description": "Store WhatsApp number printed on receipts."
+        },
+        "watermarkStyle": {
+          "type": "string",
+          "enum": ["BANK_MUTATION", "STAMP_LUNAS", "BANK_AND_STAMP", "NONE"],
+          "description": "Receipt background watermark style."
+        },
+        "watermarkBankLabel": {
+          "type": "string",
+          "description": "Bank-mutation watermark text (e.g. MUTASI BRI, MUTASI BCA, MUTASI MANDIRI)."
+        },
+        "paymentChannels": {
+          "type": "array",
+          "description": "Configured QR payment channels (DANA, SeaBank, GoPay, ShopeePay)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "storeName",
+        "storeAddress",
+        "storeWhatsapp",
+        "watermarkStyle",
+        "watermarkBankLabel",
+        "paymentChannels",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Product": {
       "title": "Product",
-      "description": "A retail product item in the store inventory with barcode, name, selling price, and category.",
+      "description": "A retail product item in the store inventory with barcode, name, selling price, stock, and category.",
       "type": "object",
       "properties": {
         "userId": {
@@ -47,6 +137,10 @@
           "type": "integer",
           "description": "Selling price in Indonesian Rupiah (IDR)."
         },
+        "stock": {
+          "type": "integer",
+          "description": "Available stock count in units."
+        },
         "category": {
           "type": "string",
           "enum": ["Makanan", "Minuman", "Sembako", "Perawatan", "Lainnya"],
@@ -63,7 +157,7 @@
           "description": "Server timestamp when product was last updated (FieldValue.serverTimestamp())."
         }
       },
-      "required": ["userId", "barcode", "name", "price", "category", "createdAt", "updatedAt"]
+      "required": ["userId", "barcode", "name", "price", "stock", "category", "createdAt", "updatedAt"]
     },
     "TransactionLineItem": {
       "title": "TransactionLineItem",
@@ -132,11 +226,24 @@
         },
         "cash": {
           "type": "integer",
-          "description": "Cash tendered by customer in IDR."
+          "description": "Amount paid by customer in IDR."
         },
         "change": {
           "type": "integer",
           "description": "Cash change returned to customer in IDR."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["TUNAI", "DANA", "SEABANK", "GOPAY", "SHOPEEPAY"],
+          "description": "Payment channel used for this transaction."
+        },
+        "paymentChannelLabel": {
+          "type": "string",
+          "description": "Human-readable channel name (Tunai, DANA, SeaBank, GoPay, ShopeePay)."
+        },
+        "paymentAccountInfo": {
+          "type": "string",
+          "description": "Destination merchant/account label printed on receipt."
         },
         "createdAt": {
           "type": "string",
@@ -155,6 +262,9 @@
         "total",
         "cash",
         "change",
+        "paymentMethod",
+        "paymentChannelLabel",
+        "paymentAccountInfo",
         "createdAt"
       ]
     }
@@ -166,11 +276,17 @@
       },
       "description": "Per-user store profile and initial seeding state."
     },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/StoreSettings"
+      },
+      "description": "Synced store identity, WhatsApp, watermark style, and QR payment channels (doc id 'store')."
+    },
     "/users/{userId}/products/{productId}": {
       "schema": {
         "$ref": "#/entities/Product"
       },
-      "description": "User's retail product catalog indexed for POS barcode lookup."
+      "description": "User's retail product catalog indexed for POS barcode lookup and stock tracking."
     },
     "/users/{userId}/transactions/{transactionId}": {
       "schema": {

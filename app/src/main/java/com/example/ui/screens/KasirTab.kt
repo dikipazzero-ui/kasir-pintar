@@ -27,8 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,7 +51,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -77,12 +74,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.model.CartItem
-import com.example.model.Product
 import com.example.ui.CartTotals
 import com.example.ui.ToastTone
 import com.example.ui.components.CameraBarcodePreview
-import com.example.ui.theme.AmberContainer
-import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CobaltBright
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -92,7 +86,6 @@ import com.example.util.formatRupiah
 
 @Composable
 fun KasirTab(
-    products: List<Product>,
     cart: List<CartItem>,
     cartTotals: CartTotals,
     isScannerOpen: Boolean,
@@ -102,8 +95,6 @@ fun KasirTab(
     onCameraBarcodeDetected: (String) -> Unit,
     onManualBarcodeChange: (String) -> Unit,
     onManualBarcodeSubmit: () -> Unit,
-    onQuickScan: (String) -> Unit,
-    onSimulateUnknownBarcode: () -> Unit,
     onUpdateCartQty: (String, Int) -> Unit,
     onRemoveCartItem: (String) -> Unit,
     onClearCart: () -> Unit,
@@ -154,15 +145,12 @@ fun KasirTab(
                         .verticalScroll(rememberScrollState()),
                 ) {
                     ScannerSectionCard(
-                        products = products,
                         isScannerOpen = isScannerOpen,
                         manualBarcodeInput = manualBarcodeInput,
                         onToggleCameraClick = handleCameraToggle,
                         onCameraBarcodeDetected = onCameraBarcodeDetected,
                         onManualBarcodeChange = onManualBarcodeChange,
                         onManualBarcodeSubmit = onManualBarcodeSubmit,
-                        onQuickScan = onQuickScan,
-                        onSimulateUnknownBarcode = onSimulateUnknownBarcode,
                     )
                 }
                 Column(
@@ -196,15 +184,12 @@ fun KasirTab(
                 ) {
                     item(key = "scanner_card") {
                         ScannerSectionCard(
-                            products = products,
                             isScannerOpen = isScannerOpen,
                             manualBarcodeInput = manualBarcodeInput,
                             onToggleCameraClick = handleCameraToggle,
                             onCameraBarcodeDetected = onCameraBarcodeDetected,
                             onManualBarcodeChange = onManualBarcodeChange,
                             onManualBarcodeSubmit = onManualBarcodeSubmit,
-                            onQuickScan = onQuickScan,
-                            onSimulateUnknownBarcode = onSimulateUnknownBarcode,
                         )
                     }
                     item(key = "cart_card") {
@@ -227,15 +212,12 @@ fun KasirTab(
 
 @Composable
 private fun ScannerSectionCard(
-    products: List<Product>,
     isScannerOpen: Boolean,
     manualBarcodeInput: String,
     onToggleCameraClick: () -> Unit,
     onCameraBarcodeDetected: (String) -> Unit,
     onManualBarcodeChange: (String) -> Unit,
     onManualBarcodeSubmit: () -> Unit,
-    onQuickScan: (String) -> Unit,
-    onSimulateUnknownBarcode: () -> Unit,
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "cam_dot")
     val dotAlpha by pulseTransition.animateFloat(
@@ -286,6 +268,7 @@ private fun ScannerSectionCard(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isScannerOpen) RoseError else CobaltBright,
+                        contentColor = Color.White,
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
@@ -308,6 +291,7 @@ private fun ScannerSectionCard(
             AnimatedVisibility(visible = isScannerOpen) {
                 CameraBarcodePreview(
                     onBarcodeDetected = onCameraBarcodeDetected,
+                    hintText = "Arahkan barcode produk untuk langsung masuk keranjang",
                     modifier = Modifier.testTag("main_camera_preview"),
                 )
             }
@@ -355,7 +339,10 @@ private fun ScannerSectionCard(
                 Button(
                     onClick = onManualBarcodeSubmit,
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = SlateDark),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CobaltBright,
+                        contentColor = Color.White,
+                    ),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     modifier = Modifier
                         .height(54.dp)
@@ -368,62 +355,6 @@ private fun ScannerSectionCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Tambah", style = MaterialTheme.typography.labelLarge)
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Simulasi Scan Cepat (Klik untuk uji coba):",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(products.take(4), key = { it.id }) { product ->
-                        OutlinedButton(
-                            onClick = { onQuickScan(product.barcode) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("quick_chip_${product.id}"),
-                        ) {
-                            Text(
-                                text = "${product.name.substringBefore(" ")} (${formatRupiah(product.price)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-
-                    item(key = "unknown_chip") {
-                        Surface(
-                            onClick = onSimulateUnknownBarcode,
-                            shape = RoundedCornerShape(10.dp),
-                            color = AmberContainer,
-                            border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("quick_chip_unknown"),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Text(
-                                    text = "+ Barcode Baru",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AmberWarning,
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -527,7 +458,7 @@ private fun CartSectionCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Scan barcode produk atau pilih simulasi di atas",
+                        text = "Buka kamera untuk scan barcode produk atau ketik kode di atas",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -615,7 +546,10 @@ private fun CartSectionCard(
                 Button(
                     onClick = onCheckoutClick,
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = CobaltBright),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CobaltBright,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp)

@@ -4,9 +4,14 @@ import android.content.Context
 import com.example.R
 import com.example.model.CartItem
 import com.example.model.DefaultProducts
+import com.example.model.PaymentChannelConfig
+import com.example.model.PaymentMethod
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.model.StoreSettings
+import com.example.model.TransactionLineItem
 import com.example.model.TransactionRecord
+import com.example.model.WatermarkStyle
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -37,6 +42,120 @@ class PosRepository(
     private fun requireUserId(): String =
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+    fun observeStoreSettings(userId: String): Flow<StoreSettings> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch." }
+        val path = "users/$uid/settings/store"
+        emitAll(
+            db.collection("users").document(uid).collection("settings").document("store")
+                .snapshots()
+                .map { snapshot ->
+                    val parsed = if (snapshot.exists()) {
+                        snapshot.toObject(
+                            StoreSettings::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                    } else {
+                        null
+                    }
+                    if (parsed != null) {
+                        val mergedChannels = PaymentMethod.digitalChannels.map { channel ->
+                            parsed.paymentChannels.firstOrNull {
+                                it.method.equals(channel.code, ignoreCase = true)
+                            } ?: PaymentChannelConfig(method = channel.code, enabled = true)
+                        }
+                        parsed.copy(
+                            storeName = parsed.storeName.ifBlank { StoreSettings.DEFAULT_STORE_NAME },
+                            paymentChannels = mergedChannels,
+                        )
+                    } else {
+                        StoreSettings(userId = uid)
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                },
+        )
+    }
+
+    suspend fun saveStoreSettings(userId: String, settings: StoreSettings): Result<StoreSettings> {
+        val docPath = "users/$userId/settings/store"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed; refusing cross-user write." }
+            val cleanName = settings.storeName.trim().ifBlank { StoreSettings.DEFAULT_STORE_NAME }.take(80)
+            val cleanAddress = settings.storeAddress.trim().take(160)
+            val cleanWa = settings.storeWhatsapp.trim().take(32)
+            val cleanStyle = WatermarkStyle.fromRaw(settings.watermarkStyle).name
+            val cleanLabel = settings.watermarkBankLabel.trim().take(60)
+            val channelsList = PaymentMethod.digitalChannels.map { channel ->
+                val src = settings.channelFor(channel)
+                mapOf(
+                    "method" to channel.code,
+                    "enabled" to src.enabled,
+                    "accountName" to src.accountName.trim().take(80),
+                    "accountNumber" to src.accountNumber.trim().take(48),
+                    "qrPayload" to src.qrPayload.trim().take(2048),
+                    "qrImageBase64" to src.qrImageBase64.take(200_000),
+                )
+            }
+
+            val docRef = db.collection("users").document(uid).collection("settings").document("store")
+            val existingSnap = docRef.get().await()
+            if (!existingSnap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "storeName" to cleanName,
+                        "storeAddress" to cleanAddress,
+                        "storeWhatsapp" to cleanWa,
+                        "watermarkStyle" to cleanStyle,
+                        "watermarkBankLabel" to cleanLabel,
+                        "paymentChannels" to channelsList,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "storeName" to cleanName,
+                        "storeAddress" to cleanAddress,
+                        "storeWhatsapp" to cleanWa,
+                        "watermarkStyle" to cleanStyle,
+                        "watermarkBankLabel" to cleanLabel,
+                        "paymentChannels" to channelsList,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+
+            Result.success(
+                settings.copy(
+                    userId = uid,
+                    storeName = cleanName,
+                    storeAddress = cleanAddress,
+                    storeWhatsapp = cleanWa,
+                    watermarkStyle = cleanStyle,
+                    watermarkBankLabel = cleanLabel,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
 
     fun observeProducts(userId: String): Flow<List<Product>> = flow {
         val uid = requireUserId()
@@ -121,6 +240,7 @@ class PosRepository(
                             "barcode" to sample.barcode,
                             "name" to sample.name,
                             "price" to sample.price,
+                            "stock" to sample.stock,
                             "category" to sample.category.label,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp(),
@@ -177,6 +297,7 @@ class PosRepository(
                             "barcode" to sample.barcode,
                             "name" to sample.name,
                             "price" to sample.price,
+                            "stock" to sample.stock,
                             "category" to sample.category.label,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
@@ -189,6 +310,7 @@ class PosRepository(
                             "barcode" to sample.barcode,
                             "name" to sample.name,
                             "price" to sample.price,
+                            "stock" to sample.stock,
                             "category" to sample.category.label,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp(),
@@ -212,6 +334,7 @@ class PosRepository(
         barcode: String,
         name: String,
         price: Long,
+        stock: Long,
         category: ProductCategory,
     ): Result<Product> {
         val cleanBarcode = barcode.trim()
@@ -225,6 +348,7 @@ class PosRepository(
             require(cleanBarcode.length in 1..64) { "Kode barcode harus 1–64 karakter." }
             require(cleanName.length in 1..120) { "Nama produk harus 1–120 karakter." }
             require(price in 0L..1_000_000_000L) { "Harga jual harus antara Rp 0 dan Rp 1.000.000.000." }
+            require(stock in 0L..1_000_000L) { "Stok barang harus antara 0 dan 1.000.000." }
 
             val colRef = db.collection("users").document(uid).collection("products")
             if (existingProductId.isNullOrBlank()) {
@@ -235,6 +359,7 @@ class PosRepository(
                     "barcode" to cleanBarcode,
                     "name" to cleanName,
                     "price" to price,
+                    "stock" to stock,
                     "category" to category.label,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -247,6 +372,7 @@ class PosRepository(
                         barcode = cleanBarcode,
                         name = cleanName,
                         price = price,
+                        stock = stock,
                         category = category.label,
                     ),
                 )
@@ -258,6 +384,7 @@ class PosRepository(
                         "barcode" to cleanBarcode,
                         "name" to cleanName,
                         "price" to price,
+                        "stock" to stock,
                         "category" to category.label,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
@@ -269,6 +396,7 @@ class PosRepository(
                         barcode = cleanBarcode,
                         name = cleanName,
                         price = price,
+                        stock = stock,
                         category = category.label,
                     ),
                 )
@@ -278,6 +406,35 @@ class PosRepository(
         } catch (e: Exception) {
             val op = if (existingProductId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE
             handleFirestoreError(e, op, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adjustProductStock(
+        userId: String,
+        productId: String,
+        currentStock: Long,
+        delta: Long,
+    ): Result<Long> {
+        var docPath = "users/$userId/products/$productId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed; refusing cross-user write." }
+            require(productId.isNotBlank()) { "Product ID must not be blank" }
+            val nextStock = (currentStock + delta).coerceIn(0L, 1_000_000L)
+            val docRef = db.collection("users").document(uid).collection("products").document(productId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "stock" to nextStock,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(nextStock)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
@@ -311,6 +468,9 @@ class PosRepository(
         total: Long,
         cash: Long,
         change: Long,
+        paymentMethod: PaymentMethod,
+        paymentAccountInfo: String,
+        productStocksById: Map<String, Long>,
     ): Result<TransactionRecord> {
         var docPath = "users/$userId/transactions"
         return try {
@@ -320,10 +480,11 @@ class PosRepository(
             require(subtotal in 0L..1_000_000_000L) { "Subtotal tidak valid." }
             require(discount in 0L..subtotal) { "Diskon melebihi subtotal." }
             require(total == subtotal - discount) { "Perhitungan total tidak konsisten." }
-            require(cash in total..1_000_000_000L) { "Uang tunai kurang dari total tagihan." }
+            require(cash in total..1_000_000_000L) { "Nominal pembayaran kurang dari total tagihan." }
             require(change == cash - total) { "Perhitungan kembalian tidak konsisten." }
 
-            val docRef = db.collection("users").document(uid).collection("transactions").document()
+            val userDoc = db.collection("users").document(uid)
+            val docRef = userDoc.collection("transactions").document()
             docPath = docRef.path
 
             val lineMaps = items.map { item ->
@@ -336,6 +497,7 @@ class PosRepository(
                 )
             }
 
+            val cleanAccountInfo = paymentAccountInfo.trim().take(120)
             val payload = mapOf(
                 "userId" to uid,
                 "receiptCode" to receiptCode,
@@ -347,12 +509,31 @@ class PosRepository(
                 "total" to total,
                 "cash" to cash,
                 "change" to change,
+                "paymentMethod" to paymentMethod.code,
+                "paymentChannelLabel" to paymentMethod.label,
+                "paymentAccountInfo" to cleanAccountInfo,
                 "createdAt" to FieldValue.serverTimestamp(),
             )
-            docRef.set(payload).await()
+
+            val batch = db.batch()
+            batch.set(docRef, payload)
+            items.forEach { item ->
+                val existingStock = productStocksById[item.productId]
+                if (existingStock != null && item.productId.isNotBlank()) {
+                    val nextStock = (existingStock - item.qty.toLong()).coerceIn(0L, 1_000_000L)
+                    batch.update(
+                        userDoc.collection("products").document(item.productId),
+                        mapOf(
+                            "stock" to nextStock,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+            }
+            batch.commit().await()
 
             val domainItems = items.map {
-                com.example.model.TransactionLineItem(
+                TransactionLineItem(
                     productId = it.productId,
                     barcode = it.barcode,
                     name = it.name,
@@ -373,6 +554,9 @@ class PosRepository(
                     total = total,
                     cash = cash,
                     change = change,
+                    paymentMethod = paymentMethod.code,
+                    paymentChannelLabel = paymentMethod.label,
+                    paymentAccountInfo = cleanAccountInfo,
                 ),
             )
         } catch (e: CancellationException) {

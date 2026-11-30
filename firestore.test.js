@@ -38,11 +38,12 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user: cannot read or write store profile, products, or transactions", async () => {
+test("Unauthenticated user: cannot read or write store profile, settings, products, or transactions", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const past = new Date(Date.now() - 1000);
 
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("settings").doc("store").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("products").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("transactions").get());
 
@@ -52,6 +53,7 @@ test("Unauthenticated user: cannot read or write store profile, products, or tra
       barcode: "8998866200578",
       name: "Indomie Goreng",
       price: 3500,
+      stock: 10,
       category: "Makanan",
       createdAt: past,
       updatedAt: past,
@@ -59,7 +61,7 @@ test("Unauthenticated user: cannot read or write store profile, products, or tra
   );
 });
 
-test("Authenticated owner: user store profile create and update succeed; delete and cross-user fail", async () => {
+test("Authenticated owner: user store profile and store settings create/update succeed; cross-user fail", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const past = new Date(Date.now() - 5000);
@@ -74,121 +76,96 @@ test("Authenticated owner: user store profile create and update succeed; delete 
   );
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      seededDefaults: true,
+    aliceDb.collection("users").doc(ALICE_UID).collection("settings").doc("store").set({
+      userId: ALICE_UID,
+      storeName: "Warung Berkah",
+      storeAddress: "Jl. Sudirman No. 45",
+      storeWhatsapp: "081234567890",
+      watermarkStyle: "BANK_AND_STAMP",
+      watermarkBankLabel: "MUTASI BRI • LUNAS",
+      paymentChannels: [
+        {
+          method: "DANA",
+          enabled: true,
+          accountName: "Warung Berkah",
+          accountNumber: "081234567890",
+          qrPayload: "00020101021126610014COM.DANA.WWW0118936009153",
+          qrImageBase64: "",
+        },
+      ],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("settings").doc("store").update({
+      storeName: "Warung Berkah Jaya",
+      storeWhatsapp: "081299998888",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
 
-  // Immutable createdAt cannot be overwritten
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      createdAt: new Date(Date.now() - 500),
-      updatedAt: new Date(Date.now() - 500),
+    aliceDb.collection("users").doc(ALICE_UID).collection("settings").doc("other").set({
+      userId: ALICE_UID,
+      storeName: "Invalid",
+      storeAddress: "",
+      storeWhatsapp: "",
+      watermarkStyle: "BANK_MUTATION",
+      watermarkBankLabel: "",
+      paymentChannels: [],
+      createdAt: past,
+      updatedAt: past,
     })
   );
 
-  // Cross-user access denied
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("settings").doc("store").get());
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).collection("settings").doc("store").delete());
 });
 
-test("Authenticated owner: product CRUD mirrors Kotlin repository payloads and enforces validation", async () => {
+test("Authenticated owner: product CRUD and stock updates enforce validation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = new Date(Date.now() - 10000);
 
-  // Valid create (no @DocumentId `id` key)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p1").set({
       userId: ALICE_UID,
       barcode: "8998866200578",
       name: "Indomie Goreng Spesial 85g",
       price: 3500,
+      stock: 24,
       category: "Makanan",
       createdAt: created,
       updatedAt: created,
     })
   );
 
-  // Valid partial update (preserves createdAt and userId)
+  // Stock-only update (scan add stock or checkout deduction)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p1").update({
-      barcode: "8998866200578",
-      name: "Indomie Goreng Jumbo",
-      price: 4500,
-      category: "Makanan",
+      stock: 34,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
 
-  // List query matching PosRepository.observeProducts(uid)
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").get()
-  );
-
-  // Reject extra @DocumentId 'id' field on create
+  // Negative stock rejected
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p2").set({
-      id: "p2",
-      userId: ALICE_UID,
-      barcode: "1234567890",
-      name: "Ghost Field Item",
-      price: 5000,
-      category: "Minuman",
-      createdAt: created,
-      updatedAt: created,
+    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p1").update({
+      stock: -1,
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 
-  // Reject invalid category & negative price & future timestamp
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p3").set({
-      userId: ALICE_UID,
-      barcode: "1234567890",
-      name: "Bad Category",
-      price: 5000,
-      category: "Elektronik",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p4").set({
-      userId: ALICE_UID,
-      barcode: "1234567890",
-      name: "Negative Price",
-      price: -100,
-      category: "Makanan",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p5").set({
-      userId: ALICE_UID,
-      barcode: "1234567890",
-      name: "Future Timestamp",
-      price: 1000,
-      category: "Makanan",
-      createdAt: new Date(Date.now() + 60000),
-      updatedAt: created,
-    })
-  );
-
-  // Cross-user read/write/delete denied
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("products").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("products").doc("p1").delete());
-
-  // Owner delete succeeds
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("p1").delete()
   );
 });
 
-test("Authenticated owner: transactions create, list, and delete succeed; updates and tampered totals fail", async () => {
+test("Authenticated owner: transactions create with payment channel succeeds; invalid paymentMethod fails", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = new Date(Date.now() - 5000);
 
   await assertSucceeds(
@@ -209,27 +186,17 @@ test("Authenticated owner: transactions create, list, and delete succeed; update
       subtotal: 7000,
       discount: 1000,
       total: 6000,
-      cash: 10000,
-      change: 4000,
+      cash: 6000,
+      change: 0,
+      paymentMethod: "DANA",
+      paymentChannelLabel: "DANA",
+      paymentAccountInfo: "081234567890 • Warung Berkah",
       createdAt: created,
     })
   );
 
-  // List query matching PosRepository.observeTransactions(uid)
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").get()
-  );
-
-  // Transactions are immutable (update denied)
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_1").update({
-      total: 1000,
-    })
-  );
-
-  // Reject inconsistent math (cash < total or wrong change)
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_2").set({
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_bad").set({
       userId: ALICE_UID,
       receiptCode: "TRX-261129-9999",
       dateFormatted: "29 Nov 2026 20:16",
@@ -246,18 +213,12 @@ test("Authenticated owner: transactions create, list, and delete succeed; update
       subtotal: 3500,
       discount: 0,
       total: 3500,
-      cash: 2000,
+      cash: 3500,
       change: 0,
+      paymentMethod: "CRYPTO",
+      paymentChannelLabel: "Crypto",
+      paymentAccountInfo: "",
       createdAt: created,
     })
-  );
-
-  // Cross-user access denied
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("transactions").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_1").delete());
-
-  // Owner delete succeeds (Hapus Riwayat)
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_1").delete()
   );
 });

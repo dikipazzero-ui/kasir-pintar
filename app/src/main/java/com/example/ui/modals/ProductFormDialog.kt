@@ -58,7 +58,6 @@ import com.example.ui.ToastTone
 import com.example.ui.components.CameraBarcodePreview
 import com.example.ui.theme.CobaltBright
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.SlateDark
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -66,7 +65,7 @@ fun ProductFormDialog(
     state: ProductFormDialogState,
     isSaving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (barcode: String, name: String, priceText: String, category: ProductCategory) -> Unit,
+    onSave: (barcode: String, name: String, priceText: String, stockText: String, category: ProductCategory) -> Unit,
     onScanSuccessFeedback: () -> Unit,
     onShowMessage: (String, ToastTone) -> Unit,
 ) {
@@ -79,6 +78,9 @@ fun ProductFormDialog(
     }
     var priceText by remember(state) {
         mutableStateOf(state.editingProduct?.price?.toString() ?: "")
+    }
+    var stockText by remember(state) {
+        mutableStateOf(state.editingProduct?.stock?.toString() ?: "10")
     }
     var category by remember(state) {
         mutableStateOf(
@@ -224,7 +226,10 @@ fun ProductFormDialog(
                                 }
                             },
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = SlateDark),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CobaltBright,
+                                contentColor = Color.White,
+                            ),
                             contentPadding = PaddingValues(horizontal = 14.dp),
                             modifier = Modifier
                                 .height(54.dp)
@@ -263,27 +268,61 @@ fun ProductFormDialog(
                     )
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Harga Jual (Rp)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { raw -> priceText = raw.filter { it.isDigit() } },
-                        placeholder = { Text("3500") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedBorderColor = Color.Transparent,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("product_price_input"),
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1.4f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Harga Jual (Rp)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = priceText,
+                            onValueChange = { raw -> priceText = raw.filter { it.isDigit() } },
+                            placeholder = { Text("3500") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedBorderColor = Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("product_price_input"),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Stok Barang",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = stockText,
+                            onValueChange = { raw -> stockText = raw.filter { it.isDigit() }.take(6) },
+                            placeholder = { Text("10") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedBorderColor = Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("product_stock_input"),
+                        )
+                    }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -328,10 +367,13 @@ fun ProductFormDialog(
                     }
 
                     Button(
-                        onClick = { onSave(barcode, name, priceText, category) },
+                        onClick = { onSave(barcode, name, priceText, stockText, category) },
                         enabled = !isSaving && barcode.isNotBlank() && name.isNotBlank() && priceText.isNotBlank(),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = CobaltBright),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CobaltBright,
+                            contentColor = Color.White,
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)

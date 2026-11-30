@@ -5,9 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.PosRepository
 import com.example.model.CartItem
+import com.example.model.PaymentMethod
 import com.example.model.PosTab
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.model.StoreSettings
 import com.example.model.TransactionRecord
 import com.example.model.UiState
 import com.example.util.PosFeedbackHelper
@@ -95,6 +97,21 @@ class PosViewModel(
             initialValue = UiState.Loading,
         )
 
+    val storeSettingsState: StateFlow<StoreSettings> = repository.observeStoreSettings(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing store settings", firestoreError ?: error)
+            emit(StoreSettings(userId = currentUserId))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = StoreSettings(userId = currentUserId),
+        )
+
     private val _selectedTab = MutableStateFlow(PosTab.KASIR)
     val selectedTab: StateFlow<PosTab> = _selectedTab.asStateFlow()
 
@@ -103,6 +120,12 @@ class PosViewModel(
 
     private val _isMainScannerOpen = MutableStateFlow(false)
     val isMainScannerOpen: StateFlow<Boolean> = _isMainScannerOpen.asStateFlow()
+
+    private val _isStockScannerOpen = MutableStateFlow(false)
+    val isStockScannerOpen: StateFlow<Boolean> = _isStockScannerOpen.asStateFlow()
+
+    private val _stockAdjustTarget = MutableStateFlow<Product?>(null)
+    val stockAdjustTarget: StateFlow<Product?> = _stockAdjustTarget.asStateFlow()
 
     private val _manualBarcodeInput = MutableStateFlow("")
     val manualBarcodeInput: StateFlow<String> = _manualBarcodeInput.asStateFlow()
@@ -146,6 +169,8 @@ class PosViewModel(
 
     private var lastScannedCode: String = ""
     private var lastScanTimeMs: Long = 0L
+    private var lastStockScannedCode: String = ""
+    private var lastStockScanTimeMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -156,6 +181,9 @@ class PosViewModel(
     fun selectTab(tab: PosTab) {
         if (tab != PosTab.KASIR) {
             _isMainScannerOpen.value = false
+        }
+        if (tab != PosTab.PRODUK) {
+            _isStockScannerOpen.value = false
         }
         _selectedTab.value = tab
     }
@@ -171,6 +199,10 @@ class PosViewModel(
 
     fun setMainScannerOpen(open: Boolean) {
         _isMainScannerOpen.value = open
+    }
+
+    fun setStockScannerOpen(open: Boolean) {
+        _isStockScannerOpen.value = open
     }
 
     fun updateManualBarcodeInput(value: String) {
@@ -196,31 +228,106 @@ class PosViewModel(
         processBarcodeLookup(code)
     }
 
-    fun simulateQuickScan(barcode: String) {
-        processBarcodeLookup(barcode)
+    fun onStockCameraBarcodeDetected(rawCode: String) {
+        val code = rawCode.trim()
+        if (code.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (code == lastStockScannedCode && (now - lastStockScanTimeMs) < SCAN_COOLDOWN_MS) {
+            return
+        }
+        lastStockScannedCode = code
+        lastStockScanTimeMs = now
+        processStockBarcodeLookup(code)
     }
 
-    fun simulateRandomUnknownBarcode() {
-        val randomSuffix = Random.nextInt(100000, 999999)
-        processBarcodeLookup("8999999$randomSuffix")
+    fun submitStockBarcodeManual(rawCode: String) {
+        val code = rawCode.trim()
+        if (code.isEmpty()) return
+        processStockBarcodeLookup(code)
+    }
+
+    private fun findProductByBarcode(code: String): Product? {
+        val currentProducts = (productsState.value as? UiState.Success)?.data.orEmpty()
+        val exact = currentProducts.firstOrNull { it.barcode.trim().equals(code, ignoreCase = true) }
+        if (exact != null) return exact
+        val stripped = code.trimStart('0')
+        if (stripped.isBlank()) return null
+        return currentProducts.firstOrNull { it.barcode.trim().trimStart('0') == stripped }
     }
 
     private fun processBarcodeLookup(code: String) {
-        val currentProducts = (productsState.value as? UiState.Success)?.data.orEmpty()
-        val found = currentProducts.firstOrNull { it.barcode == code }
+        if (productsState.value is UiState.Loading) {
+            showToast("Sedang memuat daftar barang, coba scan ulang sebentar...", ToastTone.INFO)
+            return
+        }
+        val found = findProductByBarcode(code)
         if (found != null) {
             feedbackHelper.playSuccessFeedback(_soundEnabled.value)
             addToCart(found)
-            showToast("+1 ${found.name} (${formatRupiah(found.price)})", ToastTone.SUCCESS)
+            val stockHint = if (found.stock <= 0L) " • Stok: 0" else ""
+            showToast("+1 ${found.name} (${formatRupiah(found.price)})$stockHint", ToastTone.SUCCESS)
         } else {
             feedbackHelper.playWarningFeedback(_soundEnabled.value)
-            showToast("Barcode $code belum terdaftar! Silakan daftarkan.", ToastTone.WARNING)
+            showToast("Barcode $code belum ada. Daftarkan agar langsung masuk keranjang.", ToastTone.WARNING)
             _isMainScannerOpen.value = false
             _productDialogState.value = ProductFormDialogState(
                 editingProduct = null,
                 prefillBarcode = code,
                 autoAddToCartOnSave = true,
             )
+        }
+    }
+
+    private fun processStockBarcodeLookup(code: String) {
+        if (productsState.value is UiState.Loading) {
+            showToast("Sedang memuat daftar barang...", ToastTone.INFO)
+            return
+        }
+        val found = findProductByBarcode(code)
+        if (found != null) {
+            feedbackHelper.playSuccessFeedback(_soundEnabled.value)
+            _isStockScannerOpen.value = false
+            _stockAdjustTarget.value = found
+        } else {
+            feedbackHelper.playWarningFeedback(_soundEnabled.value)
+            showToast("Barcode $code belum terdaftar. Daftarkan produk & stok awal.", ToastTone.WARNING)
+            _isStockScannerOpen.value = false
+            _productDialogState.value = ProductFormDialogState(
+                editingProduct = null,
+                prefillBarcode = code,
+                autoAddToCartOnSave = false,
+            )
+        }
+    }
+
+    fun openStockAdjustDialog(product: Product) {
+        _isStockScannerOpen.value = false
+        _stockAdjustTarget.value = product
+    }
+
+    fun closeStockAdjustDialog() {
+        _stockAdjustTarget.value = null
+    }
+
+    fun applyStockAddition(product: Product, addQty: Long) {
+        if (addQty == 0L || _isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.adjustProductStock(
+                userId = currentUserId,
+                productId = product.id,
+                currentStock = product.stock,
+                delta = addQty,
+            )
+            _isSaving.value = false
+            result.onSuccess { nextStock ->
+                feedbackHelper.playSuccessFeedback(_soundEnabled.value)
+                _stockAdjustTarget.value = null
+                val sign = if (addQty > 0) "+$addQty" else "$addQty"
+                showToast("$sign stok ${product.name} (Total: $nextStock)", ToastTone.SUCCESS)
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal memperbarui stok.", ToastTone.ERROR)
+            }
         }
     }
 
@@ -280,10 +387,11 @@ class PosViewModel(
         _isCheckoutVisible.value = false
     }
 
-    fun completeTransaction(cashAmount: Long) {
+    fun completeTransaction(paymentMethod: PaymentMethod, cashAmount: Long) {
         val currentCart = _cart.value
         val totals = cartTotals.value
-        if (currentCart.isEmpty() || cashAmount < totals.total || _isSaving.value) return
+        val paidAmount = if (paymentMethod == PaymentMethod.TUNAI) cashAmount else totals.total
+        if (currentCart.isEmpty() || paidAmount < totals.total || _isSaving.value) return
 
         val now = Date()
         val idLocale = Locale.Builder().setLanguage("id").setRegion("ID").build()
@@ -292,7 +400,16 @@ class PosViewModel(
         val receiptCode = "TRX-$codeDatePart-$randomPart"
         val dateFormatted = SimpleDateFormat("dd MMM yyyy, HH:mm", idLocale).format(now)
         val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now)
-        val change = cashAmount - totals.total
+        val change = paidAmount - totals.total
+
+        val channelAccountInfo = if (paymentMethod == PaymentMethod.TUNAI) {
+            "Kasir Tunai"
+        } else {
+            storeSettingsState.value.channelFor(paymentMethod).displayAccountInfo()
+        }
+        val productStocks = (productsState.value as? UiState.Success)?.data
+            ?.associate { it.id to it.stock }
+            .orEmpty()
 
         viewModelScope.launch {
             _isSaving.value = true
@@ -305,8 +422,11 @@ class PosViewModel(
                 subtotal = totals.subtotal,
                 discount = totals.discount,
                 total = totals.total,
-                cash = cashAmount,
+                cash = paidAmount,
                 change = change,
+                paymentMethod = paymentMethod,
+                paymentAccountInfo = channelAccountInfo,
+                productStocksById = productStocks,
             )
             _isSaving.value = false
             result.onSuccess { record ->
@@ -314,7 +434,7 @@ class PosViewModel(
                 _isCheckoutVisible.value = false
                 clearCart()
                 _activeReceipt.value = record
-                showToast("Transaksi #${record.receiptCode} selesai!", ToastTone.SUCCESS)
+                showToast("Transaksi #${record.receiptCode} via ${paymentMethod.label} selesai!", ToastTone.SUCCESS)
             }.onFailure { err ->
                 showToast(err.localizedMessage ?: "Gagal menyimpan transaksi.", ToastTone.ERROR)
             }
@@ -335,11 +455,13 @@ class PosViewModel(
 
     fun openAddProductDialog() {
         _isMainScannerOpen.value = false
+        _isStockScannerOpen.value = false
         _productDialogState.value = ProductFormDialogState()
     }
 
     fun openEditProductDialog(product: Product) {
         _isMainScannerOpen.value = false
+        _isStockScannerOpen.value = false
         _productDialogState.value = ProductFormDialogState(editingProduct = product)
     }
 
@@ -351,12 +473,14 @@ class PosViewModel(
         barcode: String,
         name: String,
         priceText: String,
+        stockText: String,
         category: ProductCategory,
     ) {
         val state = _productDialogState.value ?: return
         val cleanBarcode = barcode.trim()
         val cleanName = name.trim()
         val price = priceText.filter { it.isDigit() }.toLongOrNull() ?: -1L
+        val stock = stockText.filter { it.isDigit() }.toLongOrNull() ?: 0L
 
         if (cleanBarcode.isEmpty() || cleanName.isEmpty() || price < 0L) {
             showToast("Lengkapi barcode, nama, dan harga produk dengan benar.", ToastTone.WARNING)
@@ -380,6 +504,7 @@ class PosViewModel(
                 barcode = cleanBarcode,
                 name = cleanName,
                 price = price,
+                stock = stock,
                 category = category,
             )
             _isSaving.value = false
@@ -387,10 +512,10 @@ class PosViewModel(
                 if (state.autoAddToCartOnSave) {
                     addToCart(savedProduct)
                     feedbackHelper.playSuccessFeedback(_soundEnabled.value)
-                    showToast("+1 ${savedProduct.name} masuk ke keranjang", ToastTone.SUCCESS)
+                    showToast("+1 ${savedProduct.name} langsung masuk keranjang", ToastTone.SUCCESS)
                 } else {
                     showToast(
-                        if (state.editingProduct != null) "Produk berhasil diperbarui" else "Produk baru berhasil disimpan",
+                        if (state.editingProduct != null) "Produk berhasil diperbarui" else "Produk & stok baru disimpan",
                         ToastTone.SUCCESS,
                     )
                 }
@@ -426,6 +551,21 @@ class PosViewModel(
         }
     }
 
+    fun saveStoreSettings(settings: StoreSettings) {
+        if (_isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.saveStoreSettings(currentUserId, settings)
+            _isSaving.value = false
+            result.onSuccess {
+                feedbackHelper.playSuccessFeedback(_soundEnabled.value)
+                showToast("Pengaturan warung & pembayaran tersinkron ke cloud!", ToastTone.SUCCESS)
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal menyimpan pengaturan toko.", ToastTone.ERROR)
+            }
+        }
+    }
+
     fun clearTransactionHistory() {
         val txs = (transactionsState.value as? UiState.Success)?.data.orEmpty()
         if (txs.isEmpty()) return
@@ -456,6 +596,6 @@ class PosViewModel(
     private companion object {
         const val TAG = "PosViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
-        const val SCAN_COOLDOWN_MS = 1500L
+        const val SCAN_COOLDOWN_MS = 1200L
     }
 }

@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.PaymentMethod
 import com.example.model.TransactionRecord
 import com.example.model.UiState
 import com.example.ui.theme.CobaltBright
@@ -281,6 +282,9 @@ private fun TransactionHistoryCard(
     val summary = remember(transaction.items) {
         transaction.items.joinToString(", ") { "${it.qty}x ${it.name}" }
     }
+    val method = PaymentMethod.fromRaw(transaction.paymentMethod)
+    val channelLabel = transaction.paymentChannelLabel.ifBlank { method.label }
+    val channelColor = paymentMethodColor(method)
 
     Card(
         onClick = onClick,
@@ -300,12 +304,29 @@ private fun TransactionHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "#${transaction.receiptCode}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    color = CobaltBright,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "#${transaction.receiptCode}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = CobaltBright,
+                    )
+                    Surface(
+                        color = channelColor,
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
+                        Text(
+                            text = channelLabel.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 Text(
                     text = transaction.dateFormatted,
                     style = MaterialTheme.typography.labelSmall,
@@ -332,6 +353,16 @@ private fun TransactionHistoryCard(
                     text = formatRupiah(transaction.total),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.ExtraBold,
+                )
+            }
+
+            if (transaction.paymentAccountInfo.isNotBlank() && method != PaymentMethod.TUNAI) {
+                Text(
+                    text = "Dana masuk: $channelLabel (${transaction.paymentAccountInfo})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -2,8 +2,10 @@ package com.example.util
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.os.Bundle
@@ -16,15 +18,22 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.print.pdf.PrintedPdfDocument
 import com.example.R
+import com.example.model.PaymentMethod
+import com.example.model.StoreSettings
 import com.example.model.TransactionRecord
+import com.example.model.WatermarkStyle
 import java.io.FileOutputStream
 
 object ReceiptPrinter {
 
-    fun printReceipt(context: Context, transaction: TransactionRecord) {
+    fun printReceipt(
+        context: Context,
+        transaction: TransactionRecord,
+        storeSettings: StoreSettings = StoreSettings(),
+    ) {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
         val jobName = "Struk_${transaction.receiptCode}"
-        val adapter = ThermalReceiptPrintAdapter(context, transaction)
+        val adapter = ThermalReceiptPrintAdapter(context, transaction, storeSettings)
         val attributes = PrintAttributes.Builder()
             .setMediaSize(PrintAttributes.MediaSize.ISO_A6)
             .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
@@ -32,12 +41,21 @@ object ReceiptPrinter {
         printManager.print(jobName, adapter, attributes)
     }
 
-    fun shareReceiptText(context: Context, transaction: TransactionRecord) {
-        val storeName = context.getString(R.string.store_name)
-        val storeAddr = context.getString(R.string.store_address)
+    fun shareReceiptText(
+        context: Context,
+        transaction: TransactionRecord,
+        storeSettings: StoreSettings = StoreSettings(),
+    ) {
+        val storeName = storeSettings.storeName.ifBlank { context.getString(R.string.store_name) }
+        val storeAddr = storeSettings.storeAddress.ifBlank { context.getString(R.string.store_address) }
+        val storeWa = storeSettings.storeWhatsapp.trim()
+        val paymentMethod = PaymentMethod.fromRaw(transaction.paymentMethod)
+        val channelLabel = transaction.paymentChannelLabel.ifBlank { paymentMethod.label }
+
         val text = buildString {
             appendLine(storeName)
-            appendLine(storeAddr)
+            if (storeAddr.isNotBlank()) appendLine(storeAddr)
+            if (storeWa.isNotBlank()) appendLine("WA: $storeWa")
             appendLine(transaction.dateFormatted)
             appendLine("No: #${transaction.receiptCode}")
             appendLine("--------------------------------")
@@ -51,8 +69,16 @@ object ReceiptPrinter {
                 appendLine("Diskon   : -${formatRupiah(transaction.discount)}")
             }
             appendLine("TOTAL    : ${formatRupiah(transaction.total)}")
-            appendLine("Tunai    : ${formatRupiah(transaction.cash)}")
-            appendLine("Kembali  : ${formatRupiah(transaction.change)}")
+            appendLine("Dana Masuk Lewat : $channelLabel")
+            if (transaction.paymentAccountInfo.isNotBlank() && paymentMethod != PaymentMethod.TUNAI) {
+                appendLine("Tujuan Akun      : ${transaction.paymentAccountInfo}")
+            }
+            if (paymentMethod == PaymentMethod.TUNAI) {
+                appendLine("Tunai    : ${formatRupiah(transaction.cash)}")
+                appendLine("Kembali  : ${formatRupiah(transaction.change)}")
+            } else {
+                appendLine("Status   : LUNAS ($channelLabel)")
+            }
             appendLine("--------------------------------")
             appendLine("Terima kasih atas kunjungan Anda!")
         }
@@ -68,6 +94,7 @@ object ReceiptPrinter {
 private class ThermalReceiptPrintAdapter(
     private val context: Context,
     private val tx: TransactionRecord,
+    private val storeSettings: StoreSettings,
 ) : PrintDocumentAdapter() {
 
     private var pdfDocument: PrintedPdfDocument? = null
@@ -125,8 +152,23 @@ private class ThermalReceiptPrintAdapter(
     private fun drawReceiptPage(page: PdfDocument.Page) {
         val canvas = page.canvas
         val pageWidth = page.info.pageWidth.toFloat()
+        val pageHeight = page.info.pageHeight.toFloat()
         val margin = 24f
         val rightEdge = pageWidth - margin
+
+        val storeName = storeSettings.storeName.ifBlank { context.getString(R.string.store_name) }
+        val storeAddr = storeSettings.storeAddress.ifBlank { context.getString(R.string.store_address) }
+        val storeWa = storeSettings.storeWhatsapp.trim()
+        val paymentMethod = PaymentMethod.fromRaw(tx.paymentMethod)
+        val channelLabel = tx.paymentChannelLabel.ifBlank { paymentMethod.label }
+
+        drawPdfWatermark(
+            canvas = canvas,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+            storeName = storeName,
+            channelLabel = channelLabel,
+        )
 
         val boldCenter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
@@ -172,10 +214,16 @@ private class ThermalReceiptPrintAdapter(
         var y = 36f
         val centerX = pageWidth / 2f
 
-        canvas.drawText(context.getString(R.string.store_name), centerX, y, boldCenter)
+        canvas.drawText(storeName, centerX, y, boldCenter)
         y += 14f
-        canvas.drawText(context.getString(R.string.store_address), centerX, y, regularCenter)
-        y += 14f
+        if (storeAddr.isNotBlank()) {
+            canvas.drawText(storeAddr.take(44), centerX, y, regularCenter)
+            y += 13f
+        }
+        if (storeWa.isNotBlank()) {
+            canvas.drawText("WA: $storeWa", centerX, y, regularCenter)
+            y += 13f
+        }
         canvas.drawText(tx.dateFormatted, centerX, y, regularCenter)
         y += 12f
         canvas.drawText("No: #${tx.receiptCode}", centerX, y, regularCenter)
@@ -209,13 +257,29 @@ private class ThermalReceiptPrintAdapter(
         canvas.drawText(formatRupiah(tx.total), rightEdge, y, boldRight)
         y += 15f
 
-        canvas.drawText("Tunai", margin, y, regularLeft)
-        canvas.drawText(formatRupiah(tx.cash), rightEdge, y, regularRight)
+        canvas.drawText("Dana Masuk", margin, y, boldLeft)
+        canvas.drawText(channelLabel, rightEdge, y, boldRight)
         y += 13f
 
-        canvas.drawText("Kembali", margin, y, boldLeft)
-        canvas.drawText(formatRupiah(tx.change), rightEdge, y, boldRight)
-        y += 14f
+        if (tx.paymentAccountInfo.isNotBlank() && paymentMethod != PaymentMethod.TUNAI) {
+            canvas.drawText("Tujuan", margin, y, regularLeft)
+            canvas.drawText(tx.paymentAccountInfo.take(26), rightEdge, y, regularRight)
+            y += 13f
+        }
+
+        if (paymentMethod == PaymentMethod.TUNAI) {
+            canvas.drawText("Tunai", margin, y, regularLeft)
+            canvas.drawText(formatRupiah(tx.cash), rightEdge, y, regularRight)
+            y += 13f
+
+            canvas.drawText("Kembali", margin, y, boldLeft)
+            canvas.drawText(formatRupiah(tx.change), rightEdge, y, boldRight)
+            y += 14f
+        } else {
+            canvas.drawText("Status", margin, y, regularLeft)
+            canvas.drawText("LUNAS ($channelLabel)", rightEdge, y, boldRight)
+            y += 14f
+        }
 
         canvas.drawLine(margin, y, rightEdge, y, dashPaint)
         y += 16f
@@ -223,5 +287,73 @@ private class ThermalReceiptPrintAdapter(
         canvas.drawText("Terima kasih atas kunjungan Anda!", centerX, y, regularCenter)
         y += 12f
         canvas.drawText("Barang yang sudah dibeli tidak dapat ditukar.", centerX, y, regularCenter)
+    }
+
+    private fun drawPdfWatermark(
+        canvas: Canvas,
+        pageWidth: Float,
+        pageHeight: Float,
+        storeName: String,
+        channelLabel: String,
+    ) {
+        val style = storeSettings.resolvedWatermarkStyle()
+        if (style == WatermarkStyle.NONE) return
+
+        val bankLabel = storeSettings.watermarkBankLabel.ifBlank { StoreSettings.DEFAULT_WATERMARK_LABEL }
+
+        if (style == WatermarkStyle.BANK_MUTATION || style == WatermarkStyle.BANK_AND_STAMP) {
+            val patternText = "${bankLabel.uppercase()} • ${storeName.uppercase().take(16)} • #${tx.receiptCode}"
+            val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(26, 21, 94, 239)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                textSize = 9.5f
+            }
+            canvas.save()
+            canvas.clipRect(0f, 0f, pageWidth, pageHeight)
+            canvas.rotate(-26f, pageWidth / 2f, pageHeight / 2f)
+            val stepY = 44f
+            val stepX = wmPaint.measureText(patternText) + 20f
+            var row = -1
+            var y = -pageHeight * 0.3f
+            while (y < pageHeight * 1.4f) {
+                val xOffset = if (row % 2 == 0) 0f else -stepX / 2f
+                var x = -pageWidth * 0.6f + xOffset
+                while (x < pageWidth * 1.6f) {
+                    canvas.drawText(patternText, x, y, wmPaint)
+                    x += stepX
+                }
+                y += stepY
+                row++
+            }
+            canvas.restore()
+        }
+
+        if (style == WatermarkStyle.STAMP_LUNAS || style == WatermarkStyle.BANK_AND_STAMP) {
+            val stampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(42, 5, 150, 105)
+                this.style = Paint.Style.STROKE
+                strokeWidth = 1.6f
+            }
+            val stampTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(56, 5, 150, 105)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                textSize = 11f
+                textAlign = Paint.Align.CENTER
+            }
+            val stampSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(48, 5, 150, 105)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                textSize = 7.5f
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.save()
+            val cx = pageWidth * 0.66f
+            val cy = pageHeight * 0.68f
+            canvas.rotate(-14f, cx, cy)
+            canvas.drawRoundRect(RectF(cx - 56f, cy - 18f, cx + 56f, cy + 18f), 5f, 5f, stampPaint)
+            canvas.drawText("LUNAS • ${channelLabel.uppercase()}", cx, cy - 1f, stampTextPaint)
+            canvas.drawText("#${tx.receiptCode}", cx, cy + 10f, stampSubPaint)
+            canvas.restore()
+        }
     }
 }

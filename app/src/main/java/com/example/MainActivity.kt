@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -32,9 +31,11 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Receipt
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -77,16 +79,17 @@ import com.example.auth.AuthScreen
 import com.example.auth.signOut
 import com.example.data.PosRepository
 import com.example.model.PosTab
-import com.example.model.UiState
 import com.example.ui.PosViewModel
 import com.example.ui.ToastBanner
 import com.example.ui.ToastTone
 import com.example.ui.modals.CheckoutModal
 import com.example.ui.modals.ProductFormDialog
 import com.example.ui.modals.ReceiptModal
+import com.example.ui.modals.StockAdjustDialog
 import com.example.ui.screens.KasirTab
 import com.example.ui.screens.ProdukTab
 import com.example.ui.screens.RiwayatTab
+import com.example.ui.screens.TokoTab
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CobaltBright
 import com.example.ui.theme.EmeraldSuccess
@@ -202,7 +205,10 @@ private fun KasirPintarMainScreen(currentUserId: String) {
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val productsState by viewModel.productsState.collectAsStateWithLifecycle()
     val transactionsState by viewModel.transactionsState.collectAsStateWithLifecycle()
+    val storeSettings by viewModel.storeSettingsState.collectAsStateWithLifecycle()
     val isScannerOpen by viewModel.isMainScannerOpen.collectAsStateWithLifecycle()
+    val isStockScannerOpen by viewModel.isStockScannerOpen.collectAsStateWithLifecycle()
+    val stockAdjustTarget by viewModel.stockAdjustTarget.collectAsStateWithLifecycle()
     val manualBarcodeInput by viewModel.manualBarcodeInput.collectAsStateWithLifecycle()
     val productSearchQuery by viewModel.productSearchQuery.collectAsStateWithLifecycle()
     val cart by viewModel.cart.collectAsStateWithLifecycle()
@@ -238,6 +244,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                     onClick = {
                         showSignOutConfirm = false
                         viewModel.setMainScannerOpen(false)
+                        viewModel.setStockScannerOpen(false)
                         signOut(credentialManager, scope)
                     },
                 ) {
@@ -252,7 +259,11 @@ private fun KasirPintarMainScreen(currentUserId: String) {
         )
     }
 
-    val productList = (productsState as? UiState.Success)?.data.orEmpty()
+    val headerTitle = storeSettings.storeName.ifBlank { stringResource(R.string.app_name) }
+    val headerSubtitle = listOfNotNull(
+        storeSettings.storeAddress.trim().takeIf { it.isNotBlank() },
+        storeSettings.storeWhatsapp.trim().takeIf { it.isNotBlank() }?.let { "WA $it" },
+    ).joinToString(" • ").ifBlank { stringResource(R.string.app_subtitle) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 720.dp
@@ -284,14 +295,18 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                             }
                             Column {
                                 Text(
-                                    text = stringResource(R.string.app_name),
+                                    text = headerTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = stringResource(R.string.app_subtitle),
+                                    text = headerSubtitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -386,7 +401,6 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                     Box(modifier = Modifier.weight(1f)) {
                         when (selectedTab) {
                             PosTab.KASIR -> KasirTab(
-                                products = productList,
                                 cart = cart,
                                 cartTotals = cartTotals,
                                 isScannerOpen = isScannerOpen,
@@ -396,8 +410,6 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                 onCameraBarcodeDetected = viewModel::onCameraBarcodeDetected,
                                 onManualBarcodeChange = viewModel::updateManualBarcodeInput,
                                 onManualBarcodeSubmit = viewModel::submitManualBarcode,
-                                onQuickScan = viewModel::simulateQuickScan,
-                                onSimulateUnknownBarcode = viewModel::simulateRandomUnknownBarcode,
                                 onUpdateCartQty = viewModel::updateCartItemQty,
                                 onRemoveCartItem = viewModel::removeCartItem,
                                 onClearCart = viewModel::clearCart,
@@ -409,11 +421,17 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                             PosTab.PRODUK -> ProdukTab(
                                 productsState = productsState,
                                 searchQuery = productSearchQuery,
+                                isStockScannerOpen = isStockScannerOpen,
+                                onToggleStockScanner = viewModel::setStockScannerOpen,
+                                onStockCameraBarcodeDetected = viewModel::onStockCameraBarcodeDetected,
+                                onStockManualBarcodeSubmit = viewModel::submitStockBarcodeManual,
                                 onSearchQueryChange = viewModel::updateProductSearchQuery,
                                 onAddProductClick = viewModel::openAddProductDialog,
+                                onAddStockClick = viewModel::openStockAdjustDialog,
                                 onEditProductClick = viewModel::openEditProductDialog,
                                 onDeleteProductClick = viewModel::deleteProduct,
                                 onResetSamplesClick = viewModel::resetSampleProducts,
+                                onShowMessage = viewModel::showToast,
                             )
 
                             PosTab.RIWAYAT -> RiwayatTab(
@@ -421,6 +439,13 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                 todayDayKey = viewModel.todayDayKey(),
                                 onTransactionClick = viewModel::openReceipt,
                                 onClearHistoryConfirm = viewModel::clearTransactionHistory,
+                            )
+
+                            PosTab.TOKO -> TokoTab(
+                                storeSettings = storeSettings,
+                                isSaving = isSaving,
+                                onSaveSettings = viewModel::saveStoreSettings,
+                                onShowMessage = viewModel::showToast,
                             )
                         }
                     }
@@ -456,11 +481,27 @@ private fun KasirPintarMainScreen(currentUserId: String) {
         )
     }
 
+    stockAdjustTarget?.let { targetProduct ->
+        StockAdjustDialog(
+            product = targetProduct,
+            isSaving = isSaving,
+            onDismiss = viewModel::closeStockAdjustDialog,
+            onConfirmAddStock = { addQty ->
+                viewModel.applyStockAddition(targetProduct, addQty)
+            },
+        )
+    }
+
     if (isCheckoutVisible) {
         CheckoutModal(
+            storeSettings = storeSettings,
             totalDue = cartTotals.total,
             isSaving = isSaving,
             onDismiss = viewModel::closeCheckout,
+            onOpenStorePaymentSettings = {
+                viewModel.closeCheckout()
+                viewModel.selectTab(PosTab.TOKO)
+            },
             onCompleteTransaction = viewModel::completeTransaction,
         )
     }
@@ -468,6 +509,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
     activeReceipt?.let { receipt ->
         ReceiptModal(
             transaction = receipt,
+            storeSettings = storeSettings,
             onDismiss = viewModel::closeReceipt,
         )
     }
@@ -500,10 +542,12 @@ private fun tabIcon(tab: PosTab, selected: Boolean) = when (tab) {
     PosTab.KASIR -> if (selected) Icons.Filled.QrCodeScanner else Icons.Outlined.QrCodeScanner
     PosTab.PRODUK -> if (selected) Icons.Filled.Inventory2 else Icons.Outlined.Inventory2
     PosTab.RIWAYAT -> if (selected) Icons.Filled.Receipt else Icons.Outlined.Receipt
+    PosTab.TOKO -> if (selected) Icons.Filled.Storefront else Icons.Outlined.Storefront
 }
 
 private fun tabLabel(tab: PosTab) = when (tab) {
     PosTab.KASIR -> "Kasir"
     PosTab.PRODUK -> "Produk"
     PosTab.RIWAYAT -> "Riwayat"
+    PosTab.TOKO -> "Toko"
 }
