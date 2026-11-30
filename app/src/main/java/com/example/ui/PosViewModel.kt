@@ -12,13 +12,17 @@ import com.example.model.ProductCategory
 import com.example.model.StoreSettings
 import com.example.model.TransactionRecord
 import com.example.model.UiState
+import com.example.util.PaymentVoiceAnnouncer
 import com.example.util.PosFeedbackHelper
 import com.example.util.formatRupiah
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -167,6 +171,9 @@ class PosViewModel(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _floatingAlerts = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
+    val floatingAlerts: SharedFlow<Pair<String, String>> = _floatingAlerts.asSharedFlow()
+
     private var lastScannedCode: String = ""
     private var lastScanTimeMs: Long = 0L
     private var lastStockScannedCode: String = ""
@@ -191,8 +198,12 @@ class PosViewModel(
     fun toggleSound() {
         val next = !_soundEnabled.value
         _soundEnabled.value = next
+        PaymentVoiceAnnouncer.isVoiceEnabled = next
+        if (next) {
+            feedbackHelper.playSuccessFeedback(true)
+        }
         showToast(
-            if (next) "Suara scanner diaktifkan" else "Suara scanner dimatikan",
+            if (next) "Suara scanner & nominal diaktifkan" else "Suara scanner & nominal dimatikan",
             ToastTone.INFO,
         )
     }
@@ -324,7 +335,9 @@ class PosViewModel(
                 feedbackHelper.playSuccessFeedback(_soundEnabled.value)
                 _stockAdjustTarget.value = null
                 val sign = if (addQty > 0) "+$addQty" else "$addQty"
-                showToast("$sign stok ${product.name} (Total: $nextStock)", ToastTone.SUCCESS)
+                val msg = "$sign stok ${product.name} (Total: $nextStock)"
+                showToast(msg, ToastTone.SUCCESS)
+                _floatingAlerts.tryEmit("Stok Diperbarui" to msg)
             }.onFailure { err ->
                 showToast(err.localizedMessage ?: "Gagal memperbarui stok.", ToastTone.ERROR)
             }
@@ -431,10 +444,19 @@ class PosViewModel(
             _isSaving.value = false
             result.onSuccess { record ->
                 feedbackHelper.playCheckoutFeedback(_soundEnabled.value)
+                feedbackHelper.announceIncomingPayment(
+                    channelLabel = paymentMethod.label,
+                    totalAmount = record.total,
+                    soundEnabled = _soundEnabled.value,
+                )
                 _isCheckoutVisible.value = false
                 clearCart()
                 _activeReceipt.value = record
                 showToast("Transaksi #${record.receiptCode} via ${paymentMethod.label} selesai!", ToastTone.SUCCESS)
+                _floatingAlerts.tryEmit(
+                    "Dana Masuk • ${paymentMethod.label}" to
+                        "#${record.receiptCode} sebesar ${formatRupiah(record.total)}",
+                )
             }.onFailure { err ->
                 showToast(err.localizedMessage ?: "Gagal menyimpan transaksi.", ToastTone.ERROR)
             }

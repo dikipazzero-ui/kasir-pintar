@@ -220,7 +220,10 @@ fun AuthScreen(
                         },
                         enabled = !isLoading && !isCheckingSession,
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = CobaltBright),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CobaltBright,
+                            contentColor = Color.White,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)

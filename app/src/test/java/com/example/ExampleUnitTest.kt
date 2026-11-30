@@ -5,6 +5,7 @@ import com.example.model.PaymentMethod
 import com.example.model.ProductCategory
 import com.example.model.StoreSettings
 import com.example.model.WatermarkStyle
+import com.example.util.IndonesianNumberFormatter
 import com.example.util.formatRupiah
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,5 +57,24 @@ class ExampleUnitTest {
 
         val seabank = settings.channelFor(PaymentMethod.SEABANK)
         assertFalse(seabank.hasQrConfigured())
+    }
+
+    @Test
+    fun indonesianNumberFormatter_formatsNominalSpeechCorrectly() {
+        assertEquals("nol", IndonesianNumberFormatter.amountToWords(0L))
+        assertEquals("tiga ribu lima ratus", IndonesianNumberFormatter.amountToWords(3_500L))
+        assertEquals("sebelas ribu lima ratus", IndonesianNumberFormatter.amountToWords(11_500L))
+        assertEquals("tujuh puluh empat ribu", IndonesianNumberFormatter.amountToWords(74_000L))
+        assertEquals("seratus lima puluh ribu", IndonesianNumberFormatter.amountToWords(150_000L))
+        assertEquals("satu juta dua ratus lima puluh ribu", IndonesianNumberFormatter.amountToWords(1_250_000L))
+
+        assertEquals(
+            "Dana masuk lewat DANA sebesar lima puluh ribu rupiah",
+            IndonesianNumberFormatter.buildIncomingPaymentSpeech("DANA", 50_000L),
+        )
+        assertEquals(
+            "Pembayaran tunai masuk sebesar dua puluh ribu rupiah",
+            IndonesianNumberFormatter.buildIncomingPaymentSpeech("Tunai", 20_000L),
+        )
     }
 }

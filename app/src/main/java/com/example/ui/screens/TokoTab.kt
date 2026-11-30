@@ -33,9 +33,12 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
@@ -82,6 +85,8 @@ import com.example.ui.theme.CobaltBright
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.RoseError
+import com.example.util.KasirNotificationHelper
+import com.example.util.PaymentVoiceAnnouncer
 import com.example.util.QrCodeHelper
 import com.google.mlkit.vision.barcode.common.Barcode
 import kotlinx.coroutines.launch
@@ -91,6 +96,9 @@ import kotlinx.coroutines.launch
 fun TokoTab(
     storeSettings: StoreSettings,
     isSaving: Boolean,
+    isBackgroundNotifActive: Boolean,
+    onToggleBackgroundNotif: () -> Unit,
+    onTestFloatingNotif: () -> Unit,
     onSaveSettings: (StoreSettings) -> Unit,
     onShowMessage: (String, ToastTone) -> Unit,
 ) {
@@ -247,6 +255,144 @@ fun TokoTab(
                                 .fillMaxWidth()
                                 .testTag("store_whatsapp_input"),
                         )
+                    }
+                }
+            }
+
+            // Section 1B: Notifikasi Floating & Latar Belakang
+            item(key = "background_notifications") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = CobaltBright,
+                                )
+                                Column {
+                                    Text(
+                                        text = "Notifikasi Floating & Latar Belakang",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Tetap aktif di latar belakang & muncul mengambang di luar aplikasi",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = if (isBackgroundNotifActive) EmeraldContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = if (isBackgroundNotifActive) "Aktif" else "Nonaktif",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isBackgroundNotifActive) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onToggleBackgroundNotif,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isBackgroundNotifActive) RoseError else CobaltBright,
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("toggle_background_service_button"),
+                            ) {
+                                Text(
+                                    text = if (isBackgroundNotifActive) "Matikan Latar Belakang" else "Aktifkan Latar Belakang",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onTestFloatingNotif,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("test_floating_notif_button"),
+                            ) {
+                                Text(
+                                    text = "Uji Notif",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                PaymentVoiceAnnouncer.announcePayment(
+                                    context = context,
+                                    channelLabel = "DANA",
+                                    totalAmount = 50_000L,
+                                    delayMs = 0L,
+                                    forceSpeak = true,
+                                )
+                                onShowMessage(
+                                    "Menguji suara: Dana masuk lewat DANA sebesar lima puluh ribu rupiah",
+                                    ToastTone.INFO,
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("test_voice_nominal_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RecordVoiceOver,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Uji Suara Sebut Nominal Masuk",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { KasirNotificationHelper.openFloatingChannelSettings(context) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Izinkan Notif Mengambang di Setelan HP",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                     }
                 }
             }

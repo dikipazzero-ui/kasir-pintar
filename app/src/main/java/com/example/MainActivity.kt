@@ -1,10 +1,15 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,10 +34,12 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.material.icons.outlined.Storefront
@@ -43,8 +50,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,7 +79,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -79,6 +91,7 @@ import com.example.auth.AuthScreen
 import com.example.auth.signOut
 import com.example.data.PosRepository
 import com.example.model.PosTab
+import com.example.service.KasirBackgroundService
 import com.example.ui.PosViewModel
 import com.example.ui.ToastBanner
 import com.example.ui.ToastTone
@@ -92,10 +105,13 @@ import com.example.ui.screens.RiwayatTab
 import com.example.ui.screens.TokoTab
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CobaltBright
+import com.example.ui.theme.CobaltContainer
+import com.example.ui.theme.CobaltPrimary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.KasirPintarTheme
 import com.example.ui.theme.RoseError
-import com.example.ui.theme.SlateDark
+import com.example.util.KasirNotificationHelper
+import com.example.util.PaymentVoiceAnnouncer
 import com.example.util.PosFeedbackHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -107,7 +123,9 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#118EEA")),
+        )
         setContent {
             KasirPintarTheme {
                 AppContent()
@@ -119,6 +137,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppContent() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> KasirBackgroundService.isAppInForeground = true
+                Lifecycle.Event.ON_STOP -> KasirBackgroundService.isAppInForeground = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val isFirebaseInitialized = remember(context) {
         FirebaseApp.getApps(context).isNotEmpty() ||
             runCatching { FirebaseApp.initializeApp(context) != null }.getOrDefault(false)
@@ -219,8 +251,85 @@ private fun KasirPintarMainScreen(currentUserId: String) {
     val activeReceipt by viewModel.activeReceipt.collectAsStateWithLifecycle()
     val toastBanner by viewModel.toastBanner.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val isBackgroundNotifActive by KasirBackgroundService.isRunning.collectAsStateWithLifecycle()
 
     var showSignOutConfirm by remember { mutableStateOf(false) }
+
+    val headerTitle = storeSettings.storeName.ifBlank { stringResource(R.string.app_name) }
+    val headerSubtitle = listOfNotNull(
+        storeSettings.storeAddress.trim().takeIf { it.isNotBlank() },
+        storeSettings.storeWhatsapp.trim().takeIf { it.isNotBlank() }?.let { "WA $it" },
+    ).joinToString(" • ").ifBlank { stringResource(R.string.app_subtitle) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            KasirBackgroundService.start(context, currentUserId, headerTitle)
+            KasirNotificationHelper.showFloatingNotification(
+                context = context,
+                title = "$headerTitle • Notif Floating Aktif",
+                message = "Notifikasi mengambang & latar belakang siap menampilkan transaksi masuk.",
+            )
+            viewModel.showToast("Notifikasi floating & latar belakang diaktifkan", ToastTone.SUCCESS)
+        } else {
+            viewModel.showToast("Izin notifikasi diperlukan untuk notifikasi floating.", ToastTone.ERROR)
+        }
+    }
+
+    val toggleBackgroundService: () -> Unit = {
+        if (isBackgroundNotifActive) {
+            KasirBackgroundService.stop(context)
+            viewModel.showToast("Notifikasi latar belakang dimatikan", ToastTone.INFO)
+        } else {
+            if (KasirNotificationHelper.hasNotificationPermission(context)) {
+                KasirBackgroundService.start(context, currentUserId, headerTitle)
+                KasirNotificationHelper.showFloatingNotification(
+                    context = context,
+                    title = "$headerTitle • Notif Floating Aktif",
+                    message = "Berjalan di latar belakang. Notifikasi mengambang aktif di luar aplikasi.",
+                )
+                viewModel.showToast("Notifikasi floating & latar belakang diaktifkan", ToastTone.SUCCESS)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val testFloatingNotification: () -> Unit = {
+        if (KasirNotificationHelper.hasNotificationPermission(context)) {
+            KasirNotificationHelper.showFloatingNotification(
+                context = context,
+                title = "$headerTitle • Dana Masuk DANA",
+                message = "Dana masuk lewat DANA sebesar Rp 50.000",
+            )
+            PaymentVoiceAnnouncer.announcePayment(
+                context = context,
+                channelLabel = "DANA",
+                totalAmount = 50_000L,
+                delayMs = 150L,
+            )
+            viewModel.showToast("Notifikasi floating & suara nominal dikirim", ToastTone.SUCCESS)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        KasirNotificationHelper.ensureChannels(context)
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.floatingAlerts.collect { (title, message) ->
+            if (isBackgroundNotifActive || KasirNotificationHelper.hasNotificationPermission(context)) {
+                KasirNotificationHelper.showFloatingNotification(
+                    context = context,
+                    title = title,
+                    message = message,
+                )
+            }
+        }
+    }
 
     if (selectedTab != PosTab.KASIR) {
         BackHandler {
@@ -245,6 +354,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                         showSignOutConfirm = false
                         viewModel.setMainScannerOpen(false)
                         viewModel.setStockScannerOpen(false)
+                        KasirBackgroundService.stop(context)
                         signOut(credentialManager, scope)
                     },
                 ) {
@@ -259,21 +369,18 @@ private fun KasirPintarMainScreen(currentUserId: String) {
         )
     }
 
-    val headerTitle = storeSettings.storeName.ifBlank { stringResource(R.string.app_name) }
-    val headerSubtitle = listOfNotNull(
-        storeSettings.storeAddress.trim().takeIf { it.isNotBlank() },
-        storeSettings.storeWhatsapp.trim().takeIf { it.isNotBlank() }?.let { "WA $it" },
-    ).joinToString(" • ").ifBlank { stringResource(R.string.app_subtitle) }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 720.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = CobaltBright,
+                        titleContentColor = Color.White,
+                        actionIconContentColor = Color.White,
                     ),
                     title = {
                         Row(
@@ -282,12 +389,12 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = CobaltBright,
+                                color = Color.White,
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.QrCodeScanner,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = CobaltBright,
                                     modifier = Modifier
                                         .padding(8.dp)
                                         .size(20.dp),
@@ -298,13 +405,14 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                     text = headerTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
+                                    color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = headerSubtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = Color.White.copy(alpha = 0.88f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -312,6 +420,28 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = toggleBackgroundService,
+                            modifier = Modifier.testTag("toggle_background_notif_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isBackgroundNotifActive) {
+                                    Icons.Filled.NotificationsActive
+                                } else {
+                                    Icons.Outlined.NotificationsOff
+                                },
+                                contentDescription = if (isBackgroundNotifActive) {
+                                    "Matikan notifikasi latar belakang"
+                                } else {
+                                    "Aktifkan notifikasi latar belakang"
+                                },
+                                tint = if (isBackgroundNotifActive) {
+                                    Color(0xFFFEF08A)
+                                } else {
+                                    Color.White.copy(alpha = 0.82f)
+                                },
+                            )
+                        }
                         IconButton(
                             onClick = { viewModel.toggleSound() },
                             modifier = Modifier.testTag("toggle_sound_button"),
@@ -323,11 +453,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                     Icons.AutoMirrored.Filled.VolumeOff
                                 },
                                 contentDescription = if (soundEnabled) "Matikan suara beep" else "Aktifkan suara beep",
-                                tint = if (soundEnabled) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    RoseError
-                                },
+                                tint = if (soundEnabled) Color.White else Color(0xFFFECDD3),
                             )
                         }
                         IconButton(
@@ -337,7 +463,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Logout,
                                 contentDescription = "Keluar akun",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = Color.White,
                             )
                         }
                     },
@@ -346,7 +472,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
             bottomBar = {
                 if (!useNavRail) {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = Color.White,
                     ) {
                         PosTab.entries.forEach { tab ->
                             val isSelected = selectedTab == tab
@@ -360,6 +486,11 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                     )
                                 },
                                 label = { Text(tabLabel(tab)) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = CobaltBright,
+                                    selectedTextColor = CobaltBright,
+                                    indicatorColor = CobaltContainer,
+                                ),
                                 modifier = Modifier.testTag("nav_${tab.route}"),
                             )
                         }
@@ -375,7 +506,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useNavRail) {
                         NavigationRail(
-                            containerColor = MaterialTheme.colorScheme.surface,
+                            containerColor = Color.White,
                             modifier = Modifier.fillMaxHeight(),
                         ) {
                             Spacer(modifier = Modifier.weight(0.1f))
@@ -391,6 +522,11 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                         )
                                     },
                                     label = { Text(tabLabel(tab)) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = CobaltBright,
+                                        selectedTextColor = CobaltBright,
+                                        indicatorColor = CobaltContainer,
+                                    ),
                                     modifier = Modifier.testTag("nav_${tab.route}"),
                                 )
                             }
@@ -444,6 +580,9 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                             PosTab.TOKO -> TokoTab(
                                 storeSettings = storeSettings,
                                 isSaving = isSaving,
+                                isBackgroundNotifActive = isBackgroundNotifActive,
+                                onToggleBackgroundNotif = toggleBackgroundService,
+                                onTestFloatingNotif = testFloatingNotification,
                                 onSaveSettings = viewModel::saveStoreSettings,
                                 onShowMessage = viewModel::showToast,
                             )
@@ -521,7 +660,7 @@ private fun ToastPill(banner: ToastBanner) {
         ToastTone.SUCCESS -> EmeraldSuccess
         ToastTone.WARNING -> AmberWarning
         ToastTone.ERROR -> RoseError
-        ToastTone.INFO -> SlateDark
+        ToastTone.INFO -> CobaltPrimary
     }
     Surface(
         color = bgColor,
