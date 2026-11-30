@@ -81,6 +81,7 @@ fun ProdukTab(
     isStockScannerOpen: Boolean,
     onToggleStockScanner: (Boolean) -> Unit,
     onStockCameraBarcodeDetected: (String) -> Unit,
+    onStockCameraBarcodeCandidates: (List<String>) -> Unit,
     onStockManualBarcodeSubmit: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onAddProductClick: () -> Unit,
@@ -262,6 +263,7 @@ fun ProdukTab(
                                     height = 200.dp,
                                     hintText = "Arahkan barcode barang masuk untuk tambah stok",
                                     onBarcodeDetected = onStockCameraBarcodeDetected,
+                                    onBarcodeCandidatesDetected = onStockCameraBarcodeCandidates,
                                     modifier = Modifier.testTag("stock_camera_preview"),
                                 )
 

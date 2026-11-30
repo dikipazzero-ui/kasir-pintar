@@ -12,6 +12,7 @@ import com.example.model.ProductCategory
 import com.example.model.StoreSettings
 import com.example.model.TransactionRecord
 import com.example.model.UiState
+import com.example.util.BarcodeNormalizer
 import com.example.util.PaymentVoiceAnnouncer
 import com.example.util.PosFeedbackHelper
 import com.example.util.formatRupiah
@@ -54,6 +55,16 @@ data class ProductFormDialogState(
     val autoAddToCartOnSave: Boolean = false,
 )
 
+enum class StockDialogMode {
+    ADD_STOCK,
+    OPNAME_EXACT,
+}
+
+data class StockAdjustDialogState(
+    val product: Product,
+    val mode: StockDialogMode = StockDialogMode.ADD_STOCK,
+)
+
 data class CartTotals(
     val subtotal: Long = 0L,
     val discount: Long = 0L,
@@ -80,7 +91,7 @@ class PosViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = UiState.Loading,
         )
 
@@ -97,7 +108,7 @@ class PosViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = UiState.Loading,
         )
 
@@ -112,7 +123,7 @@ class PosViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = StoreSettings(userId = currentUserId),
         )
 
@@ -128,8 +139,8 @@ class PosViewModel(
     private val _isStockScannerOpen = MutableStateFlow(false)
     val isStockScannerOpen: StateFlow<Boolean> = _isStockScannerOpen.asStateFlow()
 
-    private val _stockAdjustTarget = MutableStateFlow<Product?>(null)
-    val stockAdjustTarget: StateFlow<Product?> = _stockAdjustTarget.asStateFlow()
+    private val _stockAdjustTarget = MutableStateFlow<StockAdjustDialogState?>(null)
+    val stockAdjustTarget: StateFlow<StockAdjustDialogState?> = _stockAdjustTarget.asStateFlow()
 
     private val _manualBarcodeInput = MutableStateFlow("")
     val manualBarcodeInput: StateFlow<String> = _manualBarcodeInput.asStateFlow()
@@ -152,7 +163,7 @@ class PosViewModel(
         CartTotals(subtotal = subtotal, discount = validDiscount, total = total, totalQty = qty)
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        started = SharingStarted.Eagerly,
         initialValue = CartTotals(),
     )
 
@@ -178,6 +189,16 @@ class PosViewModel(
     private var lastScanTimeMs: Long = 0L
     private var lastStockScannedCode: String = ""
     private var lastStockScanTimeMs: Long = 0L
+
+    private var pendingUnknownCartCode: String = ""
+    private var pendingUnknownCartHits: Int = 0
+    private var pendingUnknownCartTimeMs: Long = 0L
+    private var isCartLookupRunning: Boolean = false
+
+    private var pendingUnknownStockCode: String = ""
+    private var pendingUnknownStockHits: Int = 0
+    private var pendingUnknownStockTimeMs: Long = 0L
+    private var isStockLookupRunning: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -210,10 +231,18 @@ class PosViewModel(
 
     fun setMainScannerOpen(open: Boolean) {
         _isMainScannerOpen.value = open
+        if (!open) {
+            pendingUnknownCartCode = ""
+            pendingUnknownCartHits = 0
+        }
     }
 
     fun setStockScannerOpen(open: Boolean) {
         _isStockScannerOpen.value = open
+        if (!open) {
+            pendingUnknownStockCode = ""
+            pendingUnknownStockHits = 0
+        }
     }
 
     fun updateManualBarcodeInput(value: String) {
@@ -221,99 +250,215 @@ class PosViewModel(
     }
 
     fun submitManualBarcode() {
-        val code = _manualBarcodeInput.value.trim()
+        val code = BarcodeNormalizer.normalize(_manualBarcodeInput.value)
         if (code.isEmpty()) return
         _manualBarcodeInput.value = ""
-        processBarcodeLookup(code)
+        lookupAndHandleCartBarcode(code, fromCamera = false)
     }
 
     fun onCameraBarcodeDetected(rawCode: String) {
-        val code = rawCode.trim()
-        if (code.isEmpty()) return
-        val now = System.currentTimeMillis()
-        if (code == lastScannedCode && (now - lastScanTimeMs) < SCAN_COOLDOWN_MS) {
-            return
-        }
-        lastScannedCode = code
-        lastScanTimeMs = now
-        processBarcodeLookup(code)
+        onCameraBarcodeCandidates(listOf(rawCode))
     }
 
-    fun onStockCameraBarcodeDetected(rawCode: String) {
-        val code = rawCode.trim()
-        if (code.isEmpty()) return
-        val now = System.currentTimeMillis()
-        if (code == lastStockScannedCode && (now - lastStockScanTimeMs) < SCAN_COOLDOWN_MS) {
-            return
-        }
-        lastStockScannedCode = code
-        lastStockScanTimeMs = now
-        processStockBarcodeLookup(code)
-    }
+    fun onCameraBarcodeCandidates(candidates: List<String>) {
+        if (isCartLookupRunning) return
+        val normalizedList = candidates.map { BarcodeNormalizer.normalize(it) }.filter { it.isNotEmpty() }
+        if (normalizedList.isEmpty()) return
 
-    fun submitStockBarcodeManual(rawCode: String) {
-        val code = rawCode.trim()
-        if (code.isEmpty()) return
-        processStockBarcodeLookup(code)
-    }
-
-    private fun findProductByBarcode(code: String): Product? {
-        val currentProducts = (productsState.value as? UiState.Success)?.data.orEmpty()
-        val exact = currentProducts.firstOrNull { it.barcode.trim().equals(code, ignoreCase = true) }
-        if (exact != null) return exact
-        val stripped = code.trimStart('0')
-        if (stripped.isBlank()) return null
-        return currentProducts.firstOrNull { it.barcode.trim().trimStart('0') == stripped }
-    }
-
-    private fun processBarcodeLookup(code: String) {
         if (productsState.value is UiState.Loading) {
             showToast("Sedang memuat daftar barang, coba scan ulang sebentar...", ToastTone.INFO)
             return
         }
-        val found = findProductByBarcode(code)
-        if (found != null) {
-            feedbackHelper.playSuccessFeedback(_soundEnabled.value)
-            addToCart(found)
-            val stockHint = if (found.stock <= 0L) " • Stok: 0" else ""
-            showToast("+1 ${found.name} (${formatRupiah(found.price)})$stockHint", ToastTone.SUCCESS)
+
+        val currentProducts = (productsState.value as? UiState.Success)?.data.orEmpty()
+        val matchedProduct = currentProducts.firstOrNull { prod ->
+            normalizedList.any { code -> BarcodeNormalizer.matches(prod.barcode, code) }
+        }
+
+        val now = System.currentTimeMillis()
+        if (matchedProduct != null) {
+            pendingUnknownCartCode = ""
+            pendingUnknownCartHits = 0
+            val matchedKey = BarcodeNormalizer.normalize(matchedProduct.barcode)
+            if (BarcodeNormalizer.matches(matchedKey, lastScannedCode) && (now - lastScanTimeMs) < SCAN_COOLDOWN_MS) {
+                return
+            }
+            lastScannedCode = matchedKey
+            lastScanTimeMs = now
+            onKnownProductScannedForCart(matchedProduct)
+            return
+        }
+
+        val code = normalizedList.first()
+        if (BarcodeNormalizer.matches(code, lastScannedCode) && (now - lastScanTimeMs) < SCAN_COOLDOWN_MS) {
+            return
+        }
+
+        // Require 2 consistent camera frames for an unknown barcode so autofocus glitches never falsely open "New Product"
+        if (BarcodeNormalizer.matches(code, pendingUnknownCartCode) && (now - pendingUnknownCartTimeMs) <= UNKNOWN_CONFIRM_WINDOW_MS) {
+            pendingUnknownCartHits += 1
         } else {
-            feedbackHelper.playWarningFeedback(_soundEnabled.value)
-            showToast("Barcode $code belum ada. Daftarkan agar langsung masuk keranjang.", ToastTone.WARNING)
-            _isMainScannerOpen.value = false
-            _productDialogState.value = ProductFormDialogState(
-                editingProduct = null,
-                prefillBarcode = code,
-                autoAddToCartOnSave = true,
-            )
+            pendingUnknownCartCode = code
+            pendingUnknownCartHits = 1
+        }
+        pendingUnknownCartTimeMs = now
+
+        if (pendingUnknownCartHits >= 2) {
+            pendingUnknownCartCode = ""
+            pendingUnknownCartHits = 0
+            lastScannedCode = code
+            lastScanTimeMs = now
+            lookupAndHandleCartBarcode(code, fromCamera = true)
         }
     }
 
-    private fun processStockBarcodeLookup(code: String) {
+    fun onStockCameraBarcodeDetected(rawCode: String) {
+        onStockCameraBarcodeCandidates(listOf(rawCode))
+    }
+
+    fun onStockCameraBarcodeCandidates(candidates: List<String>) {
+        if (isStockLookupRunning) return
+        val normalizedList = candidates.map { BarcodeNormalizer.normalize(it) }.filter { it.isNotEmpty() }
+        if (normalizedList.isEmpty()) return
+
         if (productsState.value is UiState.Loading) {
             showToast("Sedang memuat daftar barang...", ToastTone.INFO)
             return
         }
-        val found = findProductByBarcode(code)
-        if (found != null) {
-            feedbackHelper.playSuccessFeedback(_soundEnabled.value)
-            _isStockScannerOpen.value = false
-            _stockAdjustTarget.value = found
+
+        val currentProducts = (productsState.value as? UiState.Success)?.data.orEmpty()
+        val matchedProduct = currentProducts.firstOrNull { prod ->
+            normalizedList.any { code -> BarcodeNormalizer.matches(prod.barcode, code) }
+        }
+
+        val now = System.currentTimeMillis()
+        if (matchedProduct != null) {
+            pendingUnknownStockCode = ""
+            pendingUnknownStockHits = 0
+            val matchedKey = BarcodeNormalizer.normalize(matchedProduct.barcode)
+            if (BarcodeNormalizer.matches(matchedKey, lastStockScannedCode) && (now - lastStockScanTimeMs) < SCAN_COOLDOWN_MS) {
+                return
+            }
+            lastStockScannedCode = matchedKey
+            lastStockScanTimeMs = now
+            onKnownProductScannedForStock(matchedProduct)
+            return
+        }
+
+        val code = normalizedList.first()
+        if (BarcodeNormalizer.matches(code, lastStockScannedCode) && (now - lastStockScanTimeMs) < SCAN_COOLDOWN_MS) {
+            return
+        }
+
+        if (BarcodeNormalizer.matches(code, pendingUnknownStockCode) && (now - pendingUnknownStockTimeMs) <= UNKNOWN_CONFIRM_WINDOW_MS) {
+            pendingUnknownStockHits += 1
         } else {
-            feedbackHelper.playWarningFeedback(_soundEnabled.value)
-            showToast("Barcode $code belum terdaftar. Daftarkan produk & stok awal.", ToastTone.WARNING)
-            _isStockScannerOpen.value = false
-            _productDialogState.value = ProductFormDialogState(
-                editingProduct = null,
-                prefillBarcode = code,
-                autoAddToCartOnSave = false,
-            )
+            pendingUnknownStockCode = code
+            pendingUnknownStockHits = 1
+        }
+        pendingUnknownStockTimeMs = now
+
+        if (pendingUnknownStockHits >= 2) {
+            pendingUnknownStockCode = ""
+            pendingUnknownStockHits = 0
+            lastStockScannedCode = code
+            lastStockScanTimeMs = now
+            lookupAndHandleStockBarcode(code)
         }
     }
 
-    fun openStockAdjustDialog(product: Product) {
+    fun submitStockBarcodeManual(rawCode: String) {
+        val code = BarcodeNormalizer.normalize(rawCode)
+        if (code.isEmpty()) return
+        lookupAndHandleStockBarcode(code)
+    }
+
+    private fun findProductByBarcode(code: String): Product? {
+        val currentProducts = (productsState.value as? UiState.Success)?.data.orEmpty()
+        return currentProducts.firstOrNull { BarcodeNormalizer.matches(it.barcode, code) }
+    }
+
+    private fun onKnownProductScannedForCart(found: Product) {
+        feedbackHelper.playSuccessFeedback(_soundEnabled.value)
+        addToCart(found)
+        val stockHint = if (found.stock <= 0L) " • Stok: 0" else ""
+        showToast("+1 ${found.name} (${formatRupiah(found.price)})$stockHint", ToastTone.SUCCESS)
+    }
+
+    private fun onKnownProductScannedForStock(found: Product) {
+        feedbackHelper.playSuccessFeedback(_soundEnabled.value)
         _isStockScannerOpen.value = false
-        _stockAdjustTarget.value = product
+        _stockAdjustTarget.value = StockAdjustDialogState(found, StockDialogMode.ADD_STOCK)
+    }
+
+    private fun lookupAndHandleCartBarcode(code: String, fromCamera: Boolean) {
+        if (productsState.value is UiState.Loading) {
+            showToast("Sedang memuat daftar barang, coba scan ulang sebentar...", ToastTone.INFO)
+            return
+        }
+        val localMatch = findProductByBarcode(code)
+        if (localMatch != null) {
+            onKnownProductScannedForCart(localMatch)
+            return
+        }
+
+        viewModelScope.launch {
+            isCartLookupRunning = true
+            val serverMatch = repository.findProductByBarcodeFallback(currentUserId, code)
+            isCartLookupRunning = false
+            if (serverMatch != null) {
+                onKnownProductScannedForCart(serverMatch)
+            } else {
+                feedbackHelper.playWarningFeedback(_soundEnabled.value)
+                val hint = if (fromCamera) {
+                    "Barcode $code belum terdaftar. Daftarkan agar langsung masuk keranjang."
+                } else {
+                    "Barcode $code belum ada. Daftarkan agar langsung masuk keranjang."
+                }
+                showToast(hint, ToastTone.WARNING)
+                _isMainScannerOpen.value = false
+                _productDialogState.value = ProductFormDialogState(
+                    editingProduct = null,
+                    prefillBarcode = code,
+                    autoAddToCartOnSave = true,
+                )
+            }
+        }
+    }
+
+    private fun lookupAndHandleStockBarcode(code: String) {
+        if (productsState.value is UiState.Loading) {
+            showToast("Sedang memuat daftar barang...", ToastTone.INFO)
+            return
+        }
+        val localMatch = findProductByBarcode(code)
+        if (localMatch != null) {
+            onKnownProductScannedForStock(localMatch)
+            return
+        }
+
+        viewModelScope.launch {
+            isStockLookupRunning = true
+            val serverMatch = repository.findProductByBarcodeFallback(currentUserId, code)
+            isStockLookupRunning = false
+            if (serverMatch != null) {
+                onKnownProductScannedForStock(serverMatch)
+            } else {
+                feedbackHelper.playWarningFeedback(_soundEnabled.value)
+                showToast("Barcode $code belum terdaftar. Daftarkan produk & stok awal.", ToastTone.WARNING)
+                _isStockScannerOpen.value = false
+                _productDialogState.value = ProductFormDialogState(
+                    editingProduct = null,
+                    prefillBarcode = code,
+                    autoAddToCartOnSave = false,
+                )
+            }
+        }
+    }
+
+    fun openStockAdjustDialog(product: Product, mode: StockDialogMode = StockDialogMode.ADD_STOCK) {
+        _isStockScannerOpen.value = false
+        _stockAdjustTarget.value = StockAdjustDialogState(product = product, mode = mode)
     }
 
     fun closeStockAdjustDialog() {
@@ -340,6 +485,32 @@ class PosViewModel(
                 _floatingAlerts.tryEmit("Stok Diperbarui" to msg)
             }.onFailure { err ->
                 showToast(err.localizedMessage ?: "Gagal memperbarui stok.", ToastTone.ERROR)
+            }
+        }
+    }
+
+    fun setExactProductStock(product: Product, physicalStock: Long) {
+        if (physicalStock < 0L || _isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.setProductStock(
+                userId = currentUserId,
+                productId = product.id,
+                newStock = physicalStock,
+            )
+            _isSaving.value = false
+            result.onSuccess { savedStock ->
+                feedbackHelper.playSuccessFeedback(_soundEnabled.value)
+                _stockAdjustTarget.value = null
+                val diff = savedStock - product.stock
+                val diffLabel = when {
+                    diff > 0L -> " (+$diff)"
+                    diff < 0L -> " ($diff)"
+                    else -> " (Sesuai)"
+                }
+                showToast("Audit stok ${product.name}: $savedStock$diffLabel", ToastTone.SUCCESS)
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal menyimpan opname stok.", ToastTone.ERROR)
             }
         }
     }
@@ -499,7 +670,7 @@ class PosViewModel(
         category: ProductCategory,
     ) {
         val state = _productDialogState.value ?: return
-        val cleanBarcode = barcode.trim()
+        val cleanBarcode = BarcodeNormalizer.normalize(barcode)
         val cleanName = name.trim()
         val price = priceText.filter { it.isDigit() }.toLongOrNull() ?: -1L
         val stock = stockText.filter { it.isDigit() }.toLongOrNull() ?: 0L
@@ -511,7 +682,7 @@ class PosViewModel(
 
         val currentProducts = (productsState.value as? UiState.Success)?.data.orEmpty()
         val duplicate = currentProducts.firstOrNull {
-            it.barcode == cleanBarcode && it.id != state.editingProduct?.id
+            BarcodeNormalizer.matches(it.barcode, cleanBarcode) && it.id != state.editingProduct?.id
         }
         if (duplicate != null) {
             showToast("Barcode sudah dipakai oleh \"${duplicate.name}\"", ToastTone.ERROR)
@@ -617,7 +788,7 @@ class PosViewModel(
 
     private companion object {
         const val TAG = "PosViewModel"
-        const val STOP_TIMEOUT_MILLIS = 5000L
         const val SCAN_COOLDOWN_MS = 1200L
+        const val UNKNOWN_CONFIRM_WINDOW_MS = 1600L
     }
 }

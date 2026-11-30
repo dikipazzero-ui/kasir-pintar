@@ -12,6 +12,7 @@ import com.example.model.StoreSettings
 import com.example.model.TransactionLineItem
 import com.example.model.TransactionRecord
 import com.example.model.WatermarkStyle
+import com.example.util.BarcodeNormalizer
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -437,6 +438,49 @@ class PosRepository(
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
+    }
+
+    suspend fun setProductStock(
+        userId: String,
+        productId: String,
+        newStock: Long,
+    ): Result<Long> {
+        var docPath = "users/$userId/products/$productId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed; refusing cross-user write." }
+            require(productId.isNotBlank()) { "Product ID must not be blank" }
+            val clampedStock = newStock.coerceIn(0L, 1_000_000L)
+            val docRef = db.collection("users").document(uid).collection("products").document(productId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "stock" to clampedStock,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(clampedStock)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun findProductByBarcodeFallback(
+        userId: String,
+        rawBarcode: String,
+    ): Product? = try {
+        val uid = requireUserId()
+        if (uid != userId) return null
+        val snapshot = db.collection("users").document(uid).collection("products").get().await()
+        snapshot.toObjects(Product::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .firstOrNull { BarcodeNormalizer.matches(it.barcode, rawBarcode) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     suspend fun deleteProduct(userId: String, productId: String): Result<Unit> {

@@ -89,6 +89,69 @@ object ReceiptPrinter {
         }
         context.startActivity(Intent.createChooser(intent, "Bagikan Struk"))
     }
+
+    fun printMonthlyAudit(
+        context: Context,
+        summary: MonthlyAuditSummary,
+        storeSettings: StoreSettings = StoreSettings(),
+    ) {
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val jobName = "Audit_Bulanan_${summary.monthKey}"
+        val adapter = MonthlyAuditPrintAdapter(context, summary, storeSettings)
+        val attributes = PrintAttributes.Builder()
+            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+            .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+            .build()
+        printManager.print(jobName, adapter, attributes)
+    }
+
+    fun shareMonthlyAuditText(
+        context: Context,
+        summary: MonthlyAuditSummary,
+        storeSettings: StoreSettings = StoreSettings(),
+    ) {
+        val storeName = storeSettings.storeName.ifBlank { context.getString(R.string.store_name) }
+        val storeAddr = storeSettings.storeAddress.ifBlank { context.getString(R.string.store_address) }
+        val storeWa = storeSettings.storeWhatsapp.trim()
+
+        val text = buildString {
+            appendLine("REKAPAN BULANAN & AUDIT STOK")
+            appendLine(storeName)
+            if (storeAddr.isNotBlank()) appendLine(storeAddr)
+            if (storeWa.isNotBlank()) appendLine("WA: $storeWa")
+            appendLine("Periode: ${summary.monthLabel}")
+            appendLine("================================")
+            appendLine("Total Omset     : ${formatRupiah(summary.totalRevenue)}")
+            appendLine("Total Transaksi : ${summary.totalTransactions}")
+            appendLine("Total Terjual   : ${summary.totalUnitsSold} pcs")
+            if (summary.totalDiscount > 0L) {
+                appendLine("Total Diskon    : ${formatRupiah(summary.totalDiscount)}")
+            }
+            appendLine("--------------------------------")
+            appendLine("RINCIAN DANA MASUK PER KANAL:")
+            PaymentMethod.entries.forEach { method ->
+                val amount = summary.revenueByMethod[method] ?: 0L
+                val count = summary.transactionCountByMethod[method] ?: 0
+                appendLine("• ${method.label} ($count trx) : ${formatRupiah(amount)}")
+            }
+            appendLine("--------------------------------")
+            appendLine("TABEL STOK & TERJUAL:")
+            summary.stockRows.forEachIndexed { idx, row ->
+                appendLine("${idx + 1}. ${row.name}")
+                appendLine("   Terjual: ${row.qtySold} | Omset: ${formatRupiah(row.salesRevenue)} | Sisa Stok: ${row.currentStock}")
+            }
+            appendLine("================================")
+            appendLine("Total Sisa Stok : ${summary.totalRemainingStock} pcs")
+            appendLine("Nilai Aset Stok : ${formatRupiah(summary.totalStockAssetValue)}")
+        }
+
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Audit Bulanan ${summary.monthLabel} - $storeName")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, "Bagikan Rekap Bulanan"))
+    }
 }
 
 private class ThermalReceiptPrintAdapter(
@@ -355,5 +418,161 @@ private class ThermalReceiptPrintAdapter(
             canvas.drawText("#${tx.receiptCode}", cx, cy + 10f, stampSubPaint)
             canvas.restore()
         }
+    }
+}
+
+private class MonthlyAuditPrintAdapter(
+    private val context: Context,
+    private val summary: MonthlyAuditSummary,
+    private val storeSettings: StoreSettings,
+) : PrintDocumentAdapter() {
+
+    private var pdfDocument: PrintedPdfDocument? = null
+
+    override fun onLayout(
+        oldAttributes: PrintAttributes?,
+        newAttributes: PrintAttributes,
+        cancellationSignal: CancellationSignal?,
+        callback: LayoutResultCallback,
+        extras: Bundle?,
+    ) {
+        pdfDocument = PrintedPdfDocument(context, newAttributes)
+        if (cancellationSignal?.isCanceled == true) {
+            callback.onLayoutCancelled()
+            return
+        }
+        val info = PrintDocumentInfo.Builder("audit_${summary.monthKey}.pdf")
+            .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+            .setPageCount(1)
+            .build()
+        callback.onLayoutFinished(info, true)
+    }
+
+    override fun onWrite(
+        pages: Array<out PageRange>,
+        destination: ParcelFileDescriptor,
+        cancellationSignal: CancellationSignal?,
+        callback: WriteResultCallback,
+    ) {
+        val doc = pdfDocument ?: return
+        val page = doc.startPage(0)
+        if (cancellationSignal?.isCanceled == true) {
+            doc.close()
+            pdfDocument = null
+            callback.onWriteCancelled()
+            return
+        }
+        drawAuditPage(page)
+        doc.finishPage(page)
+
+        try {
+            FileOutputStream(destination.fileDescriptor).use { out ->
+                doc.writeTo(out)
+            }
+            callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+        } catch (e: Exception) {
+            callback.onWriteFailed(e.message)
+        } finally {
+            doc.close()
+            pdfDocument = null
+        }
+    }
+
+    private fun drawAuditPage(page: PdfDocument.Page) {
+        val canvas = page.canvas
+        val pageWidth = page.info.pageWidth.toFloat()
+        val pageHeight = page.info.pageHeight.toFloat()
+        val margin = 28f
+        val rightEdge = pageWidth - margin
+
+        val storeName = storeSettings.storeName.ifBlank { context.getString(R.string.store_name) }
+        val storeAddr = storeSettings.storeAddress.ifBlank { context.getString(R.string.store_address) }
+        val storeWa = storeSettings.storeWhatsapp.trim()
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 14f
+        }
+        val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = 9.5f
+        }
+        val regularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.DKGRAY
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            textSize = 9f
+        }
+        val rightBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = 9.5f
+            textAlign = Paint.Align.RIGHT
+        }
+        val rightRegularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            textSize = 9f
+            textAlign = Paint.Align.RIGHT
+        }
+        val linePaint = Paint().apply {
+            color = Color.LTGRAY
+            strokeWidth = 1f
+        }
+
+        var y = 36f
+        canvas.drawText("REKAP BULANAN & AUDIT STOK (${summary.monthLabel.uppercase()})", margin, y, titlePaint)
+        y += 16f
+        canvas.drawText("$storeName • $storeAddr", margin, y, regularPaint)
+        y += 12f
+        if (storeWa.isNotBlank()) {
+            canvas.drawText("WA: $storeWa", margin, y, regularPaint)
+            y += 12f
+        }
+        canvas.drawLine(margin, y, rightEdge, y, linePaint)
+        y += 16f
+
+        canvas.drawText("Total Omset: ${formatRupiah(summary.totalRevenue)}", margin, y, boldPaint)
+        canvas.drawText("Trx: ${summary.totalTransactions} • Terjual: ${summary.totalUnitsSold} pcs", rightEdge, y, rightBoldPaint)
+        y += 14f
+
+        PaymentMethod.entries.forEach { method ->
+            val amt = summary.revenueByMethod[method] ?: 0L
+            val cnt = summary.transactionCountByMethod[method] ?: 0
+            canvas.drawText("${method.label} ($cnt trx)", margin + 8f, y, regularPaint)
+            canvas.drawText(formatRupiah(amt), rightEdge, y, rightRegularPaint)
+            y += 12f
+        }
+
+        y += 6f
+        canvas.drawLine(margin, y, rightEdge, y, linePaint)
+        y += 14f
+
+        val colSoldX = rightEdge - 145f
+        val colRevX = rightEdge - 58f
+        canvas.drawText("NAMA BARANG", margin, y, boldPaint)
+        canvas.drawText("TERJUAL", colSoldX, y, rightBoldPaint)
+        canvas.drawText("OMSET", colRevX, y, rightBoldPaint)
+        canvas.drawText("STOK", rightEdge, y, rightBoldPaint)
+        y += 6f
+        canvas.drawLine(margin, y, rightEdge, y, linePaint)
+        y += 13f
+
+        summary.stockRows.forEach { row ->
+            if (y > pageHeight - 44f) return@forEach
+            canvas.drawText(row.name.take(28), margin, y, regularPaint)
+            canvas.drawText("${row.qtySold}", colSoldX, y, rightRegularPaint)
+            canvas.drawText(formatRupiah(row.salesRevenue), colRevX, y, rightRegularPaint)
+            canvas.drawText("${row.currentStock}", rightEdge, y, rightBoldPaint)
+            y += 13f
+        }
+
+        canvas.drawLine(margin, y, rightEdge, y, linePaint)
+        y += 14f
+        canvas.drawText("TOTAL KESELURUHAN", margin, y, boldPaint)
+        canvas.drawText("${summary.totalUnitsSold}", colSoldX, y, rightBoldPaint)
+        canvas.drawText(formatRupiah(summary.totalRevenue), colRevX, y, rightBoldPaint)
+        canvas.drawText("${summary.totalRemainingStock}", rightEdge, y, rightBoldPaint)
     }
 }

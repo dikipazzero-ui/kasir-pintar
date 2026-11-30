@@ -93,6 +93,7 @@ import com.example.data.PosRepository
 import com.example.model.PosTab
 import com.example.service.KasirBackgroundService
 import com.example.ui.PosViewModel
+import com.example.ui.StockDialogMode
 import com.example.ui.ToastBanner
 import com.example.ui.ToastTone
 import com.example.ui.modals.CheckoutModal
@@ -544,6 +545,7 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                 discountInput = discountInput,
                                 onToggleScanner = viewModel::setMainScannerOpen,
                                 onCameraBarcodeDetected = viewModel::onCameraBarcodeDetected,
+                                onCameraBarcodeCandidates = viewModel::onCameraBarcodeCandidates,
                                 onManualBarcodeChange = viewModel::updateManualBarcodeInput,
                                 onManualBarcodeSubmit = viewModel::submitManualBarcode,
                                 onUpdateCartQty = viewModel::updateCartItemQty,
@@ -560,10 +562,13 @@ private fun KasirPintarMainScreen(currentUserId: String) {
                                 isStockScannerOpen = isStockScannerOpen,
                                 onToggleStockScanner = viewModel::setStockScannerOpen,
                                 onStockCameraBarcodeDetected = viewModel::onStockCameraBarcodeDetected,
+                                onStockCameraBarcodeCandidates = viewModel::onStockCameraBarcodeCandidates,
                                 onStockManualBarcodeSubmit = viewModel::submitStockBarcodeManual,
                                 onSearchQueryChange = viewModel::updateProductSearchQuery,
                                 onAddProductClick = viewModel::openAddProductDialog,
-                                onAddStockClick = viewModel::openStockAdjustDialog,
+                                onAddStockClick = { product ->
+                                    viewModel.openStockAdjustDialog(product, StockDialogMode.ADD_STOCK)
+                                },
                                 onEditProductClick = viewModel::openEditProductDialog,
                                 onDeleteProductClick = viewModel::deleteProduct,
                                 onResetSamplesClick = viewModel::resetSampleProducts,
@@ -572,8 +577,13 @@ private fun KasirPintarMainScreen(currentUserId: String) {
 
                             PosTab.RIWAYAT -> RiwayatTab(
                                 transactionsState = transactionsState,
+                                productsState = productsState,
+                                storeSettings = storeSettings,
                                 todayDayKey = viewModel.todayDayKey(),
                                 onTransactionClick = viewModel::openReceipt,
+                                onAuditStockClick = { product ->
+                                    viewModel.openStockAdjustDialog(product, StockDialogMode.OPNAME_EXACT)
+                                },
                                 onClearHistoryConfirm = viewModel::clearTransactionHistory,
                             )
 
@@ -620,13 +630,17 @@ private fun KasirPintarMainScreen(currentUserId: String) {
         )
     }
 
-    stockAdjustTarget?.let { targetProduct ->
+    stockAdjustTarget?.let { targetState ->
         StockAdjustDialog(
-            product = targetProduct,
+            product = targetState.product,
+            initialMode = targetState.mode,
             isSaving = isSaving,
             onDismiss = viewModel::closeStockAdjustDialog,
             onConfirmAddStock = { addQty ->
-                viewModel.applyStockAddition(targetProduct, addQty)
+                viewModel.applyStockAddition(targetState.product, addQty)
+            },
+            onConfirmExactStock = { exactStock ->
+                viewModel.setExactProductStock(targetState.product, exactStock)
             },
         )
     }

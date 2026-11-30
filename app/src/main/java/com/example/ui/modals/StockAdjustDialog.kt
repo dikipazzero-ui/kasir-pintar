@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,22 +40,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.Product
+import com.example.ui.StockDialogMode
+import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CobaltBright
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.RoseError
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StockAdjustDialog(
     product: Product,
+    initialMode: StockDialogMode = StockDialogMode.ADD_STOCK,
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onConfirmAddStock: (addQty: Long) -> Unit,
+    onConfirmExactStock: (exactStock: Long) -> Unit,
 ) {
+    var mode by remember(product.id, initialMode) { mutableStateOf(initialMode) }
     var addQtyText by remember(product.id) { mutableStateOf("1") }
+    var exactQtyText by remember(product.id) { mutableStateOf(product.stock.toString()) }
+
     val addQty = addQtyText.toLongOrNull() ?: 0L
-    val nextStock = (product.stock + addQty).coerceIn(0L, 1_000_000L)
+    val exactQty = exactQtyText.toLongOrNull()
+    val nextStockAfterAdd = (product.stock + addQty).coerceIn(0L, 1_000_000L)
+    val opnameDiff = (exactQty ?: product.stock) - product.stock
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -78,7 +89,11 @@ fun StockAdjustDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Tambah Stok Barang",
+                        text = if (mode == StockDialogMode.ADD_STOCK) {
+                            "Tambah Stok Barang"
+                        } else {
+                            "Opname / Audit Stok Fisik"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Surface(
@@ -88,10 +103,23 @@ fun StockAdjustDialog(
                         IconButton(onClick = onDismiss) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Tutup tambah stok",
+                                contentDescription = "Tutup dialog stok",
                             )
                         }
                     }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mode == StockDialogMode.ADD_STOCK,
+                        onClick = { mode = StockDialogMode.ADD_STOCK },
+                        label = { Text("Tambah Masuk (+)") },
+                    )
+                    FilterChip(
+                        selected = mode == StockDialogMode.OPNAME_EXACT,
+                        onClick = { mode = StockDialogMode.OPNAME_EXACT },
+                        label = { Text("Audit Stok Fisik") },
+                    )
                 }
 
                 Surface(
@@ -116,7 +144,7 @@ fun StockAdjustDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "Stok Saat Ini: ${product.stock}",
+                            text = "Stok Tercatat Saat Ini: ${product.stock}",
                             style = MaterialTheme.typography.labelLarge,
                             color = CobaltBright,
                             fontWeight = FontWeight.Bold,
@@ -124,66 +152,127 @@ fun StockAdjustDialog(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Jumlah Stok Masuk",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = addQtyText,
-                        onValueChange = { raw -> addQtyText = raw.filter { it.isDigit() }.take(6) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedBorderColor = Color.Transparent,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("stock_add_qty_input"),
-                    )
-                }
+                if (mode == StockDialogMode.ADD_STOCK) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Jumlah Stok Masuk",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = addQtyText,
+                            onValueChange = { raw -> addQtyText = raw.filter { it.isDigit() }.take(6) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedBorderColor = Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("stock_add_qty_input"),
+                        )
+                    }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(1L, 5L, 10L, 20L, 50L).forEach { preset ->
-                        OutlinedButton(
-                            onClick = { addQtyText = preset.toString() },
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text("+$preset", fontWeight = FontWeight.Bold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(1L, 5L, 10L, 20L, 50L).forEach { preset ->
+                            OutlinedButton(
+                                onClick = { addQtyText = preset.toString() },
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("+$preset", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
-                }
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = EmeraldContainer,
-                    border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.3f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = EmeraldContainer,
+                        border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Total Stok Setelah Ditambah",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldSuccess,
+                            )
+                            Text(
+                                text = nextStockAfterAdd.toString(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = EmeraldSuccess,
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Total Stok Setelah Ditambah",
+                            text = "Stok Fisik Akhir Bulan (Jumlah Sebenarnya)",
                             style = MaterialTheme.typography.labelMedium,
-                            color = EmeraldSuccess,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(
-                            text = nextStock.toString(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = EmeraldSuccess,
+                        OutlinedTextField(
+                            value = exactQtyText,
+                            onValueChange = { raw -> exactQtyText = raw.filter { it.isDigit() }.take(6) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedBorderColor = Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("stock_opname_qty_input"),
                         )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primaryContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Selisih Audit Stok",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            val diffText = when {
+                                opnameDiff > 0L -> "+$opnameDiff (Lebih)"
+                                opnameDiff < 0L -> "$opnameDiff (Kurang)"
+                                else -> "0 (Cocok)"
+                            }
+                            val diffColor = when {
+                                opnameDiff > 0L -> EmeraldSuccess
+                                opnameDiff < 0L -> RoseError
+                                else -> AmberWarning
+                            }
+                            Text(
+                                text = diffText,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = diffColor,
+                            )
+                        }
                     }
                 }
 
@@ -205,11 +294,19 @@ fun StockAdjustDialog(
                         Text("Batal")
                     }
                     Button(
-                        onClick = { onConfirmAddStock(addQty) },
-                        enabled = !isSaving && addQty > 0L,
+                        onClick = {
+                            if (mode == StockDialogMode.ADD_STOCK) {
+                                onConfirmAddStock(addQty)
+                            } else if (exactQty != null) {
+                                onConfirmExactStock(exactQty)
+                            }
+                        },
+                        enabled = !isSaving && (
+                            if (mode == StockDialogMode.ADD_STOCK) addQty > 0L else exactQty != null
+                            ),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = EmeraldSuccess,
+                            containerColor = if (mode == StockDialogMode.ADD_STOCK) EmeraldSuccess else CobaltBright,
                             contentColor = Color.White,
                         ),
                         modifier = Modifier
@@ -217,7 +314,10 @@ fun StockAdjustDialog(
                             .height(50.dp)
                             .testTag("confirm_add_stock_button"),
                     ) {
-                        Text("Simpan Stok", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (mode == StockDialogMode.ADD_STOCK) "Simpan Stok" else "Simpan Audit",
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }

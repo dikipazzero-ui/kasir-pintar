@@ -78,10 +78,12 @@ fun CameraBarcodePreview(
     height: Dp = 248.dp,
     hintText: String = "Mode Potrait Jarak Dekat • Arahkan barcode ke kotak",
     formats: IntArray = intArrayOf(Barcode.FORMAT_ALL_FORMATS),
+    onBarcodeCandidatesDetected: ((List<String>) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnDetected by rememberUpdatedState(onBarcodeDetected)
+    val currentOnCandidatesDetected by rememberUpdatedState(onBarcodeCandidatesDetected)
     var isTorchOn by remember { mutableStateOf(false) }
     var selectedZoom by remember { mutableStateOf(ScannerZoomPreset.PORTRAIT_CLOSE) }
     var maxSupportedZoom by remember { mutableFloatStateOf(2.0f) }
@@ -137,9 +139,17 @@ fun CameraBarcodePreview(
                 mainExecutor,
             ) { result: MlKitAnalyzer.Result? ->
                 val barcodes = result?.getValue(barcodeScanner)
-                val rawValue = barcodes?.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
-                if (!rawValue.isNullOrBlank()) {
-                    currentOnDetected(rawValue)
+                val rawValues = barcodes
+                    ?.mapNotNull { it.rawValue?.trim()?.takeIf { v -> v.isNotBlank() } }
+                    ?.distinct()
+                    .orEmpty()
+                if (rawValues.isNotEmpty()) {
+                    val candidatesCallback = currentOnCandidatesDetected
+                    if (candidatesCallback != null) {
+                        candidatesCallback(rawValues)
+                    } else {
+                        currentOnDetected(rawValues.first())
+                    }
                 }
             },
         )

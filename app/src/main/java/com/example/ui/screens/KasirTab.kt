@@ -93,6 +93,7 @@ fun KasirTab(
     discountInput: String,
     onToggleScanner: (Boolean) -> Unit,
     onCameraBarcodeDetected: (String) -> Unit,
+    onCameraBarcodeCandidates: (List<String>) -> Unit,
     onManualBarcodeChange: (String) -> Unit,
     onManualBarcodeSubmit: () -> Unit,
     onUpdateCartQty: (String, Int) -> Unit,
@@ -149,6 +150,7 @@ fun KasirTab(
                         manualBarcodeInput = manualBarcodeInput,
                         onToggleCameraClick = handleCameraToggle,
                         onCameraBarcodeDetected = onCameraBarcodeDetected,
+                        onCameraBarcodeCandidates = onCameraBarcodeCandidates,
                         onManualBarcodeChange = onManualBarcodeChange,
                         onManualBarcodeSubmit = onManualBarcodeSubmit,
                     )
@@ -188,6 +190,7 @@ fun KasirTab(
                             manualBarcodeInput = manualBarcodeInput,
                             onToggleCameraClick = handleCameraToggle,
                             onCameraBarcodeDetected = onCameraBarcodeDetected,
+                            onCameraBarcodeCandidates = onCameraBarcodeCandidates,
                             onManualBarcodeChange = onManualBarcodeChange,
                             onManualBarcodeSubmit = onManualBarcodeSubmit,
                         )
@@ -216,6 +219,7 @@ private fun ScannerSectionCard(
     manualBarcodeInput: String,
     onToggleCameraClick: () -> Unit,
     onCameraBarcodeDetected: (String) -> Unit,
+    onCameraBarcodeCandidates: (List<String>) -> Unit,
     onManualBarcodeChange: (String) -> Unit,
     onManualBarcodeSubmit: () -> Unit,
 ) {
@@ -291,6 +295,7 @@ private fun ScannerSectionCard(
             AnimatedVisibility(visible = isScannerOpen) {
                 CameraBarcodePreview(
                     onBarcodeDetected = onCameraBarcodeDetected,
+                    onBarcodeCandidatesDetected = onCameraBarcodeCandidates,
                     hintText = "Arahkan barcode produk untuk langsung masuk keranjang",
                     modifier = Modifier.testTag("main_camera_preview"),
                 )
